@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.so
+*.dll
+cache/
+bin/
+dist/
+build/SpinLabPro2*/
+SpinLabPro2_Data/
+.venv/
+venv/
+*.mp4
+*.mov
+*.webm
+.DS_Store
+Thumbs.db

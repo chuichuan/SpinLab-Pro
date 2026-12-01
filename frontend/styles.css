@@ -1,0 +1,146 @@
+/* SpinLab Pro v2 — Broadcast Sports Analytics Studio Styling */
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --bg-canvas: #070b14;
+  --bg-surface: rgba(13, 20, 36, 0.9);
+  --bg-elevated: rgba(19, 28, 48, 0.92);
+  --border-subtle: rgba(51, 65, 85, 0.65);
+  --border-strong: rgba(71, 85, 105, 0.85);
+  --accent-cyan: #06b6d4;
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b;
+  --accent-rose: #f43f5e;
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(ellipse 80% 45% at 50% -12%, rgba(6, 182, 212, 0.08), transparent 65%),
+    radial-gradient(ellipse 60% 40% at 100% 0%, rgba(244, 63, 94, 0.05), transparent 55%);
+  color: var(--text-primary);
+  overflow-x: hidden;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0b1220;
+}
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+.studio-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 10px 30px -12px rgba(2, 6, 23, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  backdrop-filter: blur(10px);
+}
+
+.studio-subcard {
+  background: rgba(8, 13, 25, 0.85);
+  border: 1px solid rgba(51, 65, 85, 0.55);
+}
+
+.drop-active {
+  border-color: #06b6d4 !important;
+  box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.25) !important;
+}
+
+input[type="range"] {
+  accent-color: #06b6d4;
+}
+
+.tab-btn {
+  color: #94a3b8;
+  border: 1px solid transparent;
+  transition: all 0.16s ease;
+}
+.tab-btn:hover {
+  color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.65);
+}
+.tab-btn.active {
+  background: rgba(6, 182, 212, 0.15);
+  color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.4);
+}
+
+/* Broadcast Scoreboard Widget */
+.wtt-scoreboard-pill {
+  background: linear-gradient(180deg, #111827 0%, #090e1a 100%);
+  border: 1px solid rgba(71, 85, 105, 0.7);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.wtt-games-cell {
+  background: linear-gradient(180deg, #be123c 0%, #9f1239 100%);
+  color: #ffffff;
+}
+
+.wtt-points-cell {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+/* Replay diagonal stripes on timeline */
+.replay-stripe-block {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(244, 63, 94, 0.36),
+    rgba(244, 63, 94, 0.36) 5px,
+    rgba(136, 19, 55, 0.45) 5px,
+    rgba(136, 19, 55, 0.45) 10px
+  );
+  border: 1px solid rgba(251, 113, 133, 0.75);
+}
+
+/* Quick WTT Match Chips Horizontal Scroll */
+.chip-scroll {
+  scrollbar-width: none;
+}
+.chip-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* WTT Match Card hover lift */
+.match-card {
+  transition: transform 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+.match-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(34, 211, 238, 0.5);
+  background: rgba(19, 29, 50, 0.95);
+}
+
+/* YouTube iframe container ensures exact 16:9 fit */
+#yt-player-wrapper iframe {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+/* Subtle pulsing live capture ring */
+@keyframes scanPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55); }
+  50% { box-shadow: 0 0 0 6px rgba(244, 63, 94, 0); }
+}
+.live-scan-dot {
+  animation: scanPulse 1.5s infinite;
+}

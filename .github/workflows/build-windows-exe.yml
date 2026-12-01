@@ -1,0 +1,109 @@
+name: Build Windows EXE (SpinLab Pro 2.0)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+          cache: 'pip'
+
+      - name: Install desktop build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-desktop.txt
+
+      - name: Download portable FFmpeg (Windows x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+          $ffZip = "$env:RUNNER_TEMP\ffmpeg-essentials.zip"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath "$env:RUNNER_TEMP\ffmpeg_extract" -Force
+          $ff = Get-ChildItem -Path "$env:RUNNER_TEMP\ffmpeg_extract" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          $fp = Get-ChildItem -Path "$env:RUNNER_TEMP\ffmpeg_extract" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+          Copy-Item $ff.FullName "bin\ffmpeg.exe" -Force
+          Copy-Item $fp.FullName "bin\ffprobe.exe" -Force
+          Get-ChildItem "bin"
+
+      - name: Build Portable Windows EXE (Fast Startup Folder)
+        run: pyinstaller --noconfirm --clean build/SpinLabPro2_portable.spec
+
+      - name: Smoke Test Frozen Portable EXE on Windows
+        shell: pwsh
+        run: |
+          $logFile = "$PWD\selftest_portable.log"
+          $env:SPINLAB_SELFTEST_LOG = $logFile
+          $proc = Start-Process -FilePath "$PWD\dist\SpinLabPro2\SpinLabPro2.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if (Test-Path $logFile) { Get-Content $logFile }
+          if ($proc.ExitCode -ne 0) {
+            throw "Portable EXE self-test failed with exit code $($proc.ExitCode)"
+          }
+
+      - name: Package Portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\SpinLabPro2\*" -DestinationPath "dist\SpinLabPro2-v2.0.0-Windows-x64-Portable.zip" -Force
+
+      - name: Build Single-File Standalone Windows EXE
+        run: pyinstaller --noconfirm --clean build/SpinLabPro2_single.spec
+
+      - name: Smoke Test Frozen Single-File EXE on Windows
+        shell: pwsh
+        run: |
+          $logFile = "$PWD\selftest_single.log"
+          $env:SPINLAB_SELFTEST_LOG = $logFile
+          $proc = Start-Process -FilePath "$PWD\dist\SpinLabPro2-Single.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if (Test-Path $logFile) { Get-Content $logFile }
+          if ($proc.ExitCode -ne 0) {
+            throw "Single-file EXE self-test failed with exit code $($proc.ExitCode)"
+          }
+          Rename-Item -Path "dist\SpinLabPro2-Single.exe" -NewName "SpinLabPro2-v2.0.0-Windows-x64-Single.exe"
+
+      - name: Upload GitHub Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpinLabPro2-Windows-x64
+          path: |
+            dist/SpinLabPro2-v2.0.0-Windows-x64-Portable.zip
+            dist/SpinLabPro2-v2.0.0-Windows-x64-Single.exe
+          retention-days: 90
+
+      - name: Publish GitHub Release v2.0.0 with Windows EXE Downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v2.0.0"
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
+            gh release upload $tag `
+              "dist\SpinLabPro2-v2.0.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro2-v2.0.0-Windows-x64-Single.exe" `
+              --clobber
+          } else {
+            gh release create $tag `
+              "dist\SpinLabPro2-v2.0.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro2-v2.0.0-Windows-x64-Single.exe" `
+              --title "SpinLab Pro 2.0 (Windows x64 完整版 EXE)" `
+              --notes-file "build\RELEASE_NOTES.md"
+          }

@@ -1,0 +1,2456 @@
+(function () {
+  'use strict';
+
+  // ==========================================
+  // 1. CONSTANTS & APPLICATION STATE
+  // ==========================================
+  const ZONES = ['正手短', '中路短', '反手短', '正手長', '中路長', '反手長'];
+  const SKILLS = ['正手拉弧圈', '反手快撕', '擺短控制', '劈長搶攻', '反手擰拉', '發球直接/搶攻', '防守反擊', '中台對拉'];
+  const PHASE_META = {
+    serve:   { label: '發球搶攻段', color: '#22d3ee', bg: 'rgba(34,211,238,0.22)' },
+    receive: { label: '接發球搶攻段', color: '#fbbf24', bg: 'rgba(251,191,36,0.22)' },
+    rally:   { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' }
+  };
+
+  const state = {
+    mode: 'wtt-demo', // 'wtt-demo' | 'youtube' | 'video' | 'v1-demo'
+    analysisMode: 'hd_broadcast_ai',
+    videoName: 'WTT 新加坡大滿貫示範 (720p 多視角轉播＋慢動作重播)',
+    videoUrl: null,
+    uploadedVideoId: null,
+    uploadedFile: null,
+    youtubeId: null,
+    youtubeUrl: null,
+    ytPlayer: null,
+    ytApiReady: false,
+    ytPendingVideoId: null,
+
+    duration: 47.5,
+    currentTime: 0,
+    isPlaying: false,
+    playbackRate: 1.0,
+    skipReplaysOnPlay: true,
+
+    isAnalyzing: false,
+    cancelAnalysis: false,
+    activeJobId: null,
+
+    // Calibration ('table' | 'scoreboard' | null)
+    editTarget: null,
+    roiDragStart: null,
+    roi: { x: 0.24, y: 0.34, w: 0.52, h: 0.44 },
+    scoreboardRoi: { x: 0.03, y: 0.855, w: 0.28, h: 0.115 },
+
+    // Match & Perspective
+    players: { A: 'WANG CHUQIN (王楚欽)', B: 'LIN YUN-JU (林昀儒)' },
+    perspective: 'A', // 'A' | 'B'
+    mainCamCoverage: 0.70,
+
+    settings: {
+      engine: 'backend-ai',
+      style: 'lhs-inverted',
+      ballColor: 'auto',
+      sensitivity: 65,
+      fps: 4,
+      showTrajectory: true,
+      showGrid: true,
+      showScoreboardBox: true,
+      showLabels: true
+    },
+
+    // Analytics outputs
+    rallies: [],
+    replays: [],
+    shots: [],
+    scoreEvents: [],
+    scoreTimeline: [],
+    energySeries: [],
+    ballTracks: [],
+
+    // WTT Match Catalog
+    wttCatalog: [],
+    activeWttFilter: 'all',
+
+    // Live HD Browser Capture Scan
+    liveScan: {
+      active: false,
+      sessionId: null,
+      stream: null,
+      timerId: null,
+      framesSent: 0,
+      busy: false
+    },
+
+    rafId: null,
+    lastFrameTs: 0,
+    charts: {
+      threePhase: null,
+      momentum: null,
+      energy: null,
+      strokes: null
+    }
+  };
+
+  // ==========================================
+  // 2. DOM REFERENCES
+  // ==========================================
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    modeBadge: $('mode-badge'),
+    btnOpenWtt: $('btn-open-wtt-library'),
+    btnLoadWttDemo: $('btn-load-wtt-demo'),
+    btnLoadV1Demo: $('btn-load-v1-demo'),
+    videoInput: $('video-upload-input'),
+    btnUpload: $('btn-upload'),
+    btnAnalyze: $('btn-analyze'),
+    btnAnalyzeLabel: $('btn-analyze-label'),
+    btnExportQuick: $('btn-export-quick'),
+
+    ytUrlInput: $('youtube-url-input'),
+    btnDownloadYtHd: $('btn-download-youtube-hd'),
+    btnLoadYt: $('btn-load-youtube'),
+    quickWttChips: $('quick-wtt-chips'),
+
+    progressBar: $('analysis-progress-bar'),
+    progressText: $('analysis-status-text'),
+    progressFill: $('analysis-progress-fill'),
+    progressPct: $('analysis-progress-pct'),
+    btnCancelAnalysis: $('btn-cancel-analysis'),
+
+    sbNameA: $('sb-name-a'),
+    sbNameB: $('sb-name-b'),
+    sbGamesA: $('sb-games-a'),
+    sbGamesB: $('sb-games-b'),
+    sbPtsA: $('sb-pts-a'),
+    sbPtsB: $('sb-pts-b'),
+    sbServeA: $('sb-serve-a'),
+    sbServeB: $('sb-serve-b'),
+    liveVerdictPill: $('live-ai-verdict-pill'),
+    liveVerdictText: $('live-ai-verdict-text'),
+    btnPerspA: $('btn-persp-a'),
+    btnPerspB: $('btn-persp-b'),
+    btnHdLiveScan: $('btn-hd-live-scan'),
+    btnHdLiveScanLabel: $('btn-hd-live-scan-label'),
+    liveScanBanner: $('live-scan-banner'),
+    liveScanTelemetry: $('live-scan-telemetry'),
+    btnFinishLiveScan: $('btn-finish-live-scan'),
+    btnCancelLiveScan: $('btn-cancel-live-scan'),
+
+    dropzone: $('video-dropzone'),
+    stage: $('stage-container'),
+    video: $('main-video'),
+    ytWrapper: $('yt-player-wrapper'),
+    demoCanvas: $('demo-canvas'),
+    overlayCanvas: $('overlay-canvas'),
+    cvCanvas: $('cv-worker-canvas'),
+    captureVideo: $('capture-hidden-video'),
+    filenameLabel: $('video-filename-label'),
+
+    hudSpeed: $('hud-speed'),
+    hudStrokes: $('hud-strokes'),
+    hudPhasePill: $('hud-phase-pill'),
+    roiEditBanner: $('roi-edit-banner'),
+    roiEditText: $('roi-edit-text'),
+    btnRoiDone: $('btn-roi-done'),
+
+    timeCurrent: $('time-current'),
+    timeDuration: $('time-duration'),
+    timelineInfo: $('timeline-rally-info'),
+    timelineTrack: $('timeline-track'),
+    timelineMarkers: $('timeline-markers'),
+    timelinePlayhead: $('timeline-playhead'),
+    replayTrack: $('replay-track'),
+    replayMarkers: $('replay-markers'),
+    replayPlayhead: $('replay-playhead'),
+
+    btnPlayPause: $('btn-play-pause'),
+    iconPlayPause: $('icon-play-pause'),
+    btnStepBack: $('btn-step-back'),
+    btnStepFwd: $('btn-step-fwd'),
+    btnSkipBack: $('btn-skip-back'),
+    btnSkipFwd: $('btn-skip-fwd'),
+    btnSkipReplaysToggle: $('btn-skip-replays-toggle'),
+    skipReplaysLabel: $('skip-replays-label'),
+    btnQuickTag: $('btn-quick-tag'),
+
+    kpiRallies: $('kpi-rallies'),
+    kpiReplaysFiltered: $('kpi-replays-filtered'),
+    kpiPeakSpeed: $('kpi-peak-speed'),
+    kpiAvgSpeed: $('kpi-avg-speed'),
+    kpiWinTitle: $('kpi-win-title'),
+    kpiWinRate: $('kpi-win-rate'),
+    kpiWinLoss: $('kpi-win-loss'),
+    kpiMainCam: $('kpi-main-cam'),
+    kpiAvgStrokes: $('kpi-avg-strokes'),
+
+    btnCalibrateRoi: $('btn-calibrate-roi'),
+    btnCalibrateSb: $('btn-calibrate-sb'),
+    selectEngine: $('select-analysis-engine'),
+    selectStyle: $('select-style'),
+    selectBallColor: $('select-ball-color'),
+    inputSensitivity: $('input-sensitivity'),
+    valSensitivity: $('val-sensitivity'),
+    inputFps: $('input-fps'),
+    valFps: $('val-fps'),
+    toggleTrajectory: $('toggle-trajectory'),
+    toggleGrid: $('toggle-grid'),
+    toggleSbBox: $('toggle-sb-box'),
+    toggleLabels: $('toggle-labels'),
+
+    badgeRallyCount: $('badge-rally-count'),
+    badgeReplayCount: $('badge-replay-count'),
+    p1Win: $('p1-win'), p1Use: $('p1-use'), p1Grade: $('p1-grade'),
+    p2Win: $('p2-win'), p2Use: $('p2-use'), p2Grade: $('p2-grade'),
+    p3Win: $('p3-win'), p3Use: $('p3-use'), p3Grade: $('p3-grade'),
+    aiDiagnosisList: $('ai-diagnosis-list'),
+
+    scoreEventsBadge: $('score-events-badge'),
+    scoreEventsStrip: $('score-events-strip'),
+    aiAuditList: $('ai-audit-list'),
+
+    heatmapFilter: $('heatmap-filter'),
+    heatmapCanvas: $('heatmap-canvas'),
+    filterPhase: $('filter-phase'),
+    filterOutcome: $('filter-outcome'),
+    rallyTableBody: $('rally-table-body'),
+
+    reportTextarea: $('report-textarea'),
+    btnRegenerateReport: $('btn-regenerate-report'),
+    btnCopyReport: $('btn-copy-report'),
+    btnDownloadMd: $('btn-download-md'),
+    btnDownloadCsv: $('btn-download-csv'),
+
+    wttModal: $('wtt-modal'),
+    btnCloseWttModal: $('btn-close-wtt-modal'),
+    wttSearchInput: $('wtt-search-input'),
+    btnWttLiveSearch: $('btn-wtt-live-search'),
+    wttMatchGrid: $('wtt-match-grid'),
+
+    toastContainer: $('toast-container')
+  };
+
+  // ==========================================
+  // 3. UTILITIES
+  // ==========================================
+  function showToast(msg, type = 'info') {
+    const colors = {
+      info: 'bg-slate-900 border-cyan-500/50 text-cyan-200',
+      success: 'bg-slate-900 border-emerald-500/50 text-emerald-200',
+      warn: 'bg-slate-900 border-amber-500/50 text-amber-200',
+      error: 'bg-slate-900 border-rose-500/50 text-rose-200'
+    };
+    const div = document.createElement('div');
+    div.className = `pointer-events-auto px-3.5 py-2 rounded-lg border shadow-xl text-xs font-medium transition-all duration-200 max-w-sm ${colors[type] || colors.info}`;
+    div.textContent = msg;
+    el.toastContainer.appendChild(div);
+    setTimeout(() => {
+      div.style.opacity = '0';
+      div.style.transform = 'translateY(6px)';
+      setTimeout(() => div.remove(), 220);
+    }, 3400);
+  }
+
+  function formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const d = Math.floor((sec % 1) * 10);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+  }
+
+  function formatDurShort(sec) {
+    if (!sec) return '';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function shortPlayerName(name) {
+    if (!name) return 'Player';
+    const m = name.match(/\(([^)]+)\)/);
+    if (m) return m[1];
+    return name.length > 14 ? name.slice(0, 14) : name;
+  }
+
+  function mapPointToZone(nx, ny) {
+    const rx = Math.max(0, Math.min(1, (nx - state.roi.x) / Math.max(0.05, state.roi.w)));
+    const ry = Math.max(0, Math.min(1, (ny - state.roi.y) / Math.max(0.05, state.roi.h)));
+    const isLong = ry < 0.52;
+    if (rx < 0.34) return isLong ? '反手長' : '反手短';
+    if (rx < 0.67) return isLong ? '中路長' : '中路短';
+    return isLong ? '正手長' : '正手短';
+  }
+
+  function zoneToNormalizedCoord(zone) {
+    const map = {
+      '反手長': { x: 0.25, y: 0.24 },
+      '中路長': { x: 0.50, y: 0.24 },
+      '正手長': { x: 0.76, y: 0.24 },
+      '反手短': { x: 0.26, y: 0.72 },
+      '中路短': { x: 0.50, y: 0.72 },
+      '正手短': { x: 0.75, y: 0.72 }
+    };
+    return map[zone] || { x: 0.5, y: 0.5 };
+  }
+
+  function extractYouTubeId(input) {
+    const s = (input || '').trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+    const m = s.match(/(?:v=|\/v\/|\/embed\/|\/shorts\/|\/live\/|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  function setProgressUI(visible, pct = 0, text = '') {
+    if (visible) {
+      el.progressBar.classList.remove('hidden');
+      el.progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      el.progressPct.textContent = `${Math.round(pct)}%`;
+      if (text) el.progressText.textContent = text;
+    } else {
+      el.progressBar.classList.add('hidden');
+    }
+  }
+
+  function setModeBadge(label, tone = 'cyan') {
+    const map = {
+      cyan: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+      rose: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+      emerald: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      amber: 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+    };
+    const dot = { cyan: 'bg-cyan-400', rose: 'bg-rose-400', emerald: 'bg-emerald-400', amber: 'bg-amber-400' }[tone] || 'bg-cyan-400';
+    el.modeBadge.className = `hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border ${map[tone] || map.cyan}`;
+    el.modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dot}"></span>${escapeHtml(label)}`;
+  }
+
+  // ==========================================
+  // 4. PERSPECTIVE LOGIC (Player A <-> Player B)
+  // ==========================================
+  function getEffectiveOutcome(r) {
+    if (r.manualOutcome) return r.outcome;
+    if (r.winner === 'A' || r.winner === 'B') {
+      return r.winner === state.perspective ? 'win' : 'loss';
+    }
+    return r.outcome || 'unknown';
+  }
+
+  function getEffectivePhase(r) {
+    if (r.manualPhase) return r.phase;
+    if (r.strokes >= 5) return 'rally';
+    if (r.server === 'A' || r.server === 'B') {
+      if (r.server === state.perspective) return r.strokes <= 3 ? 'serve' : 'rally';
+      return 'receive';
+    }
+    return r.phase || 'rally';
+  }
+
+  function updatePerspectiveUI() {
+    const nameA = shortPlayerName(state.players.A);
+    const nameB = shortPlayerName(state.players.B);
+    el.sbNameA.textContent = state.players.A || 'Player A';
+    el.sbNameB.textContent = state.players.B || 'Player B';
+    el.btnPerspA.textContent = nameA;
+    el.btnPerspB.textContent = nameB;
+
+    const activeCls = 'px-2.5 py-1 rounded-md font-semibold bg-cyan-500 text-slate-950 transition cursor-pointer';
+    const idleCls = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition cursor-pointer';
+    el.btnPerspA.className = state.perspective === 'A' ? activeCls : idleCls;
+    el.btnPerspB.className = state.perspective === 'B' ? activeCls : idleCls;
+    el.kpiWinTitle.textContent = `綜合得分率 (${state.perspective === 'A' ? nameA : nameB})`;
+  }
+
+  // ==========================================
+  // 5. YOUTUBE IFRAME PLAYER ENGINE
+  // ==========================================
+  window.onYouTubeIframeAPIReady = function () {
+    state.ytApiReady = true;
+    if (state.ytPendingVideoId) {
+      const vid = state.ytPendingVideoId;
+      state.ytPendingVideoId = null;
+      mountYouTubePlayer(vid);
+    }
+  };
+
+  function mountYouTubePlayer(videoId) {
+    if (!state.ytApiReady || !window.YT || !window.YT.Player) {
+      state.ytPendingVideoId = videoId;
+      return;
+    }
+    if (state.ytPlayer && typeof state.ytPlayer.loadVideoById === 'function') {
+      state.ytPlayer.loadVideoById({ videoId, startSeconds: 0 });
+      state.ytPlayer.pauseVideo();
+      return;
+    }
+    state.ytPlayer = new YT.Player('yt-player-mount', {
+      videoId,
+      width: '100%',
+      height: '100%',
+      playerVars: {
+        autoplay: 0,
+        controls: 1,
+        rel: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        enablejsapi: 1
+      },
+      events: {
+        onReady: (ev) => {
+          const d = ev.target.getDuration();
+          if (d && d > 0) {
+            state.duration = d;
+            el.timeDuration.textContent = formatTime(d);
+            renderTimelineMarkers();
+          }
+        },
+        onStateChange: (ev) => {
+          if (ev.data === YT.PlayerState.PLAYING) {
+            state.isPlaying = true;
+            updatePlayButtonUI();
+            startPlaybackLoop();
+          } else if (ev.data === YT.PlayerState.PAUSED || ev.data === YT.PlayerState.ENDED) {
+            state.isPlaying = false;
+            updatePlayButtonUI();
+          }
+        }
+      }
+    });
+  }
+
+  // ==========================================
+  // 6. BACKEND JOB POLLER & RESULT HYDRATOR
+  // ==========================================
+  async function pollJob(jobId) {
+    state.activeJobId = jobId;
+    while (!state.cancelAnalysis && state.activeJobId === jobId) {
+      const resp = await fetch(`/api/jobs/${jobId}`);
+      if (!resp.ok) throw new Error('查詢分析進度失敗');
+      const job = await resp.json();
+      setProgressUI(true, job.progress || 5, job.message || 'AI 分析中...');
+      if (job.status === 'completed') {
+        return job.result;
+      }
+      if (job.status === 'failed') {
+        throw new Error(job.error || '分析過程發生錯誤');
+      }
+      await new Promise((r) => setTimeout(r, 650));
+    }
+    return null;
+  }
+
+  function applyAnalysisResult(res) {
+    if (!res) return;
+    state.analysisMode = res.analysisMode || 'hd_broadcast_ai';
+    if (res.duration && res.duration > 0) state.duration = res.duration;
+    if (res.players) state.players = res.players;
+    if (res.tableRoi) state.roi = res.tableRoi;
+    if (res.scoreboardRoi) state.scoreboardRoi = res.scoreboardRoi;
+    if (typeof res.mainCamCoverage === 'number') state.mainCamCoverage = res.mainCamCoverage;
+
+    state.rallies = (res.rallies || []).map((r, idx) => ({ ...r, id: r.id || idx + 1 }));
+    state.replays = (res.replays || []).map((rp, idx) => ({ ...rp, id: rp.id || idx + 1 }));
+    state.shots = res.shots || [];
+    state.scoreEvents = res.scoreEvents || [];
+    state.scoreTimeline = res.scoreTimeline || [];
+    state.energySeries = res.energySeries || [];
+    state.ballTracks = res.ballTracks || [];
+
+    updatePerspectiveUI();
+    syncStageCanvasSizes();
+    renderAllAnalytics();
+    renderCurrentFrame();
+  }
+
+  // ==========================================
+  // 7. SOURCE LOADERS (WTT Demo / YouTube / Upload / v1 Demo)
+  // ==========================================
+  function switchStageVisibility(mode) {
+    el.video.classList.toggle('hidden', !(mode === 'wtt-demo' || mode === 'video'));
+    el.ytWrapper.classList.toggle('hidden', mode !== 'youtube');
+    el.demoCanvas.classList.toggle('hidden', mode !== 'v1-demo');
+    el.btnHdLiveScan.classList.toggle('hidden', mode !== 'youtube');
+    const topLeftHud = $('stage-hud-top-left');
+    const topRightPill = $('upload-hint-pill');
+    if (topLeftHud) topLeftHud.classList.toggle('hidden', mode === 'youtube');
+    if (topRightPill) topRightPill.classList.toggle('sm:flex', mode !== 'youtube');
+  }
+
+  async function loadWttBroadcastDemo(forceReanalyze = false) {
+    stopPlayback();
+    stopHdLiveScan(false);
+    state.mode = 'wtt-demo';
+    state.uploadedVideoId = 'demo-wtt';
+    state.youtubeId = null;
+    state.currentTime = 0;
+    state.perspective = 'A';
+    switchStageVisibility('wtt-demo');
+    setModeBadge('WTT 多視角實測模式 (RapidOCR + AI 重播過濾)', 'cyan');
+    el.filenameLabel.textContent = 'WTT 新加坡大滿貫示範：王楚欽 vs 林昀儒 (720p 多機位)';
+
+    el.video.src = '/api/videos/demo-wtt/stream';
+    el.video.load();
+
+    state.isAnalyzing = true;
+    state.cancelAnalysis = false;
+    el.btnAnalyze.disabled = true;
+    setProgressUI(true, 15, '正在載入 720p WTT 多視角示範與 AI 分析結果...');
+
+    try {
+      const resp = await fetch(`/api/demo/wtt-broadcast?force=${forceReanalyze}`, { method: 'POST' });
+      const data = await resp.json();
+      const result = data.cached ? data.result : await pollJob(data.jobId);
+      if (result) {
+        applyAnalysisResult(result);
+        showToast(`WTT 多視角分析完成！OCR 識別 ${result.scoreEvents.length} 次得分，AI 過濾 ${result.replays.length} 段慢動作重播`, 'success');
+      }
+    } catch (err) {
+      showToast(`載入 WTT 多視角示範失敗：${err.message}`, 'error');
+    } finally {
+      state.isAnalyzing = false;
+      el.btnAnalyze.disabled = false;
+      setProgressUI(false);
+    }
+  }
+
+  async function loadYouTubeMatch(urlOrId, force = false) {
+    const vid = extractYouTubeId(urlOrId);
+    if (!vid) {
+      // Treat as WTT search query!
+      openWttModal();
+      el.wttSearchInput.value = urlOrId;
+      runWttLiveSearch();
+      return;
+    }
+
+    stopPlayback();
+    stopHdLiveScan(false);
+    closeWttModal();
+
+    state.mode = 'youtube';
+    state.youtubeId = vid;
+    state.youtubeUrl = `https://www.youtube.com/watch?v=${vid}`;
+    state.currentTime = 0;
+    state.perspective = 'A';
+    el.ytUrlInput.value = state.youtubeUrl;
+
+    switchStageVisibility('youtube');
+    setModeBadge('YouTube WTT 轉播模式', 'rose');
+    el.filenameLabel.textContent = `YouTube 載入中：${vid}`;
+    mountYouTubePlayer(vid);
+
+    state.isAnalyzing = true;
+    state.cancelAnalysis = false;
+    el.btnAnalyze.disabled = true;
+    el.btnAnalyzeLabel.textContent = 'AI 掃描中...';
+    setProgressUI(true, 8, '正在讀取 YouTube WTT 賽事與真實影格圖集進行多機位 AI 分析...');
+
+    try {
+      const resp = await fetch('/api/youtube/prescan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: state.youtubeUrl, force })
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || 'YouTube 預掃描失敗');
+      }
+      const data = await resp.json();
+      const result = data.cached ? data.result : await pollJob(data.jobId);
+      if (result) {
+        state.videoName = result.youtube?.title || `YouTube WTT (${vid})`;
+        el.filenameLabel.textContent = state.videoName;
+        applyAnalysisResult(result);
+        showToast(
+          `YouTube 多機位 AI 預掃描完成！偵測 ${result.rallies.length} 個實戰片段、自動過濾 ${result.replays.length} 段斜角重播。可點擊「啟動 HD 畫面同步 OCR 掃描」讀取精準比數！`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(`YouTube 預掃描錯誤：${err.message}`, 'error');
+    } finally {
+      state.isAnalyzing = false;
+      el.btnAnalyze.disabled = false;
+      el.btnAnalyzeLabel.textContent = '重新 AI 分析';
+      setProgressUI(false);
+    }
+  }
+
+  async function downloadAndAnalyzeYouTubeMatch(urlOrId, force = false) {
+    const vid = extractYouTubeId(urlOrId);
+    if (!vid) {
+      openWttModal();
+      el.wttSearchInput.value = urlOrId;
+      runWttLiveSearch();
+      return;
+    }
+
+    stopPlayback();
+    stopHdLiveScan(false);
+    closeWttModal();
+
+    state.youtubeId = vid;
+    state.youtubeUrl = `https://www.youtube.com/watch?v=${vid}`;
+    el.ytUrlInput.value = state.youtubeUrl;
+
+    state.isAnalyzing = true;
+    state.cancelAnalysis = false;
+    el.btnAnalyze.disabled = true;
+    el.btnAnalyzeLabel.textContent = 'HD 下載分析中...';
+    setProgressUI(true, 4, '正在下載 YouTube 720p MP4 並啟動 RapidOCR 計分板與 AI 重播過濾...');
+
+    try {
+      const resp = await fetch('/api/youtube/download-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: state.youtubeUrl,
+          force,
+          maxDuration: 360,
+          sampleFps: state.settings.fps,
+          sensitivity: state.settings.sensitivity,
+          tableRoi: state.roi,
+          scoreboardRoi: state.scoreboardRoi
+        })
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || 'YouTube 下載深度分析失敗');
+      }
+      const data = await resp.json();
+      const result = data.cached ? data.result : await pollJob(data.jobId);
+      if (result) {
+        if (result.downloadedMp4 && result.streamUrl) {
+          // Full local HD MP4 playback with pixel-accurate overlays & frame stepping!
+          state.mode = 'video';
+          state.uploadedVideoId = null;
+          state.videoName = result.videoName || result.youtube?.title || `YouTube HD (${vid})`;
+          switchStageVisibility('video');
+          el.video.src = result.streamUrl;
+          el.video.load();
+          el.filenameLabel.textContent = `HD 本機快取：${state.videoName}`;
+          setModeBadge('YouTube HD 滿血 OCR + AI 重播過濾', 'emerald');
+          applyAnalysisResult(result);
+          showToast(
+            `YouTube HD 深度分析完成！RapidOCR 辨識 ${result.scoreEvents.length} 次得分、${result.rallies.length} 個實戰回合，自動過濾 ${result.replays.length} 段重播！`,
+            'success'
+          );
+        } else {
+          // Graceful fallback to YouTube IFrame + Storyboard AI Pre-Scan
+          state.mode = 'youtube';
+          state.videoName = result.youtube?.title || `YouTube WTT (${vid})`;
+          switchStageVisibility('youtube');
+          mountYouTubePlayer(vid);
+          el.filenameLabel.textContent = state.videoName;
+          setModeBadge('YouTube 多機位 AI 預掃描', 'rose');
+          applyAnalysisResult(result);
+          showToast('此影片串流受限，已自動切換為 YouTube 多機位 AI 預掃描（亦可使用 HD 畫面同步掃描）', 'warn');
+        }
+      }
+    } catch (err) {
+      showToast(`YouTube HD 分析失敗：${err.message}`, 'error');
+    } finally {
+      state.isAnalyzing = false;
+      el.btnAnalyze.disabled = false;
+      el.btnAnalyzeLabel.textContent = '重新 AI 分析';
+      setProgressUI(false);
+    }
+  }
+
+  async function handleLocalVideoFile(file) {
+    if (!file || !file.type.startsWith('video/')) {
+      showToast('請上傳有效的影片格式（MP4、MOV、WebM）', 'error');
+      return;
+    }
+    stopPlayback();
+    stopHdLiveScan(false);
+    if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+    state.videoUrl = URL.createObjectURL(file);
+    state.uploadedFile = file;
+    state.uploadedVideoId = null;
+    state.youtubeId = null;
+    state.mode = 'video';
+    state.videoName = file.name;
+    state.currentTime = 0;
+
+    switchStageVisibility('video');
+    el.video.src = state.videoUrl;
+    el.video.load();
+    el.filenameLabel.textContent = `已載入：${file.name}`;
+    setModeBadge('本機影片 AI 模式', 'emerald');
+
+    el.video.onloadedmetadata = () => {
+      state.duration = Number.isFinite(el.video.duration) && el.video.duration > 0 ? el.video.duration : 10;
+      el.timeDuration.textContent = formatTime(state.duration);
+      state.rallies = [];
+      state.replays = [];
+      state.scoreEvents = [];
+      state.scoreTimeline = [];
+      state.energySeries = [];
+      state.ballTracks = [];
+      state.players = { A: '我方選手 (Player A)', B: '對手 (Player B)' };
+      updatePerspectiveUI();
+      syncStageCanvasSizes();
+      renderAllAnalytics();
+      renderCurrentFrame();
+      showToast(`已載入影片（${formatTime(state.duration)}），可先校正球桌/計分板區域再點擊「執行 AI 分析」`, 'info');
+    };
+  }
+
+  // Legacy v1 synthetic fixed-angle demo (kept intact!)
+  function buildV1DemoData() {
+    const demoRallies = [
+      { id: 1, start: 1.0, end: 3.4, strokes: 3, peakSpeed: 68, avgSpeed: 54, phase: 'serve', zone: '正手長', skill: '發球直接/搶攻', outcome: 'win', winner: 'A', server: 'A', scoreLabel: 'G1 0-0 → 1-0', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '逆旋轉發短球後正手側身搶拉直線' },
+      { id: 2, start: 5.2, end: 8.8, strokes: 6, peakSpeed: 76, avgSpeed: 61, phase: 'rally', zone: '反手長', skill: '反手快撕', outcome: 'win', winner: 'A', server: 'A', scoreLabel: 'G1 1-0 → 2-0', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '反手相持加速壓制對手反手底線' },
+      { id: 3, start: 10.6, end: 12.8, strokes: 2, peakSpeed: 49, avgSpeed: 42, phase: 'receive', zone: '中路短', skill: '擺短控制', outcome: 'loss', winner: 'B', server: 'B', scoreLabel: 'G1 2-0 → 2-1', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '接發球冒高被對手直接挑打' },
+      { id: 4, start: 14.5, end: 18.6, strokes: 7, peakSpeed: 84, avgSpeed: 66, phase: 'rally', zone: '正手長', skill: '正手拉弧圈', outcome: 'win', winner: 'A', server: 'B', scoreLabel: 'G1 2-1 → 3-1', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '反手轉正手大角度變線得分' },
+      { id: 5, start: 20.4, end: 22.7, strokes: 3, peakSpeed: 72, avgSpeed: 58, phase: 'serve', zone: '中路長', skill: '發球直接/搶攻', outcome: 'win', winner: 'A', server: 'A', scoreLabel: 'G1 3-1 → 4-1', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '發急長球偷襲中路追身' },
+      { id: 6, start: 24.5, end: 27.1, strokes: 4, peakSpeed: 64, avgSpeed: 51, phase: 'receive', zone: '反手短', skill: '反手擰拉', outcome: 'win', winner: 'A', server: 'A', scoreLabel: 'G1 4-1 → 5-1', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '台內反手擰拉直接搶先上手' },
+      { id: 7, start: 29.0, end: 33.4, strokes: 8, peakSpeed: 88, avgSpeed: 69, phase: 'rally', zone: '正手長', skill: '中台對拉', outcome: 'loss', winner: 'B', server: 'B', scoreLabel: 'G1 5-1 → 5-2', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '退台後正手拉球稍高遭反撕' },
+      { id: 8, start: 35.1, end: 37.5, strokes: 3, peakSpeed: 70, avgSpeed: 56, phase: 'serve', zone: '反手短', skill: '發球直接/搶攻', outcome: 'loss', winner: 'B', server: 'B', scoreLabel: 'G1 5-2 → 5-3', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '發短球偏長被對手反手直接擰拉' },
+      { id: 9, start: 39.2, end: 42.1, strokes: 4, peakSpeed: 67, avgSpeed: 55, phase: 'receive', zone: '正手長', skill: '劈長搶攻', outcome: 'win', winner: 'A', server: 'A', scoreLabel: 'G1 5-3 → 6-3', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '劈長正手底線後第四板快帶得分' },
+      { id: 10, start: 43.8, end: 46.8, strokes: 6, peakSpeed: 79, avgSpeed: 63, phase: 'rally', zone: '中路長', skill: '防守反擊', outcome: 'win', winner: 'A', server: 'A', scoreLabel: 'G1 6-3 → 7-3', cameraAngle: '固定訓練機位', liveConfidence: 0.99, aiReasons: ['固定機位訓練模式'], note: '連續防住兩板爆衝後變線反拉制勝' }
+    ];
+    const energySeries = [];
+    const ballTracks = [];
+    for (let i = 0; i <= 240; i++) {
+      const t = +(i * 0.2).toFixed(1);
+      const active = demoRallies.find((r) => t >= r.start && t <= r.end);
+      if (active) {
+        const prog = (t - active.start) / Math.max(0.2, active.end - active.start);
+        const energy = +(35 + Math.abs(Math.sin(prog * active.strokes * Math.PI)) * 55).toFixed(1);
+        const speed = +(active.avgSpeed + Math.sin(prog * Math.PI) * (active.peakSpeed - active.avgSpeed)).toFixed(1);
+        energySeries.push({ t, energy, speed });
+        const target = zoneToNormalizedCoord(active.zone);
+        const cycle = (prog * active.strokes) % 2;
+        const p = cycle < 1 ? cycle : 2 - cycle;
+        const bx = state.roi.x + state.roi.w * (0.5 + (target.x - 0.5) * p + Math.sin(prog * 9) * 0.08);
+        const by = state.roi.y + state.roi.h * (0.92 - p * (0.92 - target.y * 0.55));
+        ballTracks.push({ t, x: bx, y: by, speed, zone: active.zone });
+      } else {
+        energySeries.push({ t, energy: +(4 + Math.sin(t * 2) * 2).toFixed(1), speed: 0 });
+      }
+    }
+    return { demoRallies, energySeries, ballTracks };
+  }
+
+  function loadV1DemoMode() {
+    stopPlayback();
+    stopHdLiveScan(false);
+    state.mode = 'v1-demo';
+    state.analysisMode = 'v1_demo';
+    state.duration = 48.0;
+    state.currentTime = 0;
+    state.videoName = '固定機位互動示範：右手橫拍對拉實戰 (48s)';
+    state.roi = { x: 0.16, y: 0.28, w: 0.68, h: 0.54 };
+    state.players = { A: '我方選手 (示範)', B: '對手 (示範)' };
+    state.perspective = 'A';
+    state.mainCamCoverage = 1.0;
+
+    switchStageVisibility('v1-demo');
+    setModeBadge('固定機位示範 (原版 v1)', 'amber');
+    el.filenameLabel.textContent = state.videoName;
+
+    const d = buildV1DemoData();
+    state.rallies = d.demoRallies;
+    state.replays = [];
+    state.scoreEvents = d.demoRallies.map((r, i) => ({
+      t: r.end,
+      prev_points: [i, 0],
+      new_points: r.scoreLabel.split('→')[1].trim().split('-').map(Number),
+      winner: r.winner,
+      winner_name: r.winner === 'A' ? state.players.A : state.players.B,
+      event_type: 'point'
+    }));
+    state.scoreTimeline = [];
+    state.energySeries = d.energySeries;
+    state.ballTracks = d.ballTracks;
+
+    updatePerspectiveUI();
+    syncStageCanvasSizes();
+    renderAllAnalytics();
+    renderCurrentFrame();
+    showToast('已切換回原版固定機位示範球桌，按空白鍵播放檢視！', 'info');
+  }
+
+  // ==========================================
+  // 8. ANALYSIS TRIGGER (Routes to Backend AI / YouTube / Browser CV)
+  // ==========================================
+  async function runAnalysis() {
+    if (state.isAnalyzing) return;
+
+    if (state.mode === 'wtt-demo') {
+      await loadWttBroadcastDemo(true);
+      return;
+    }
+    if (state.mode === 'youtube' && state.youtubeUrl) {
+      await loadYouTubeMatch(state.youtubeUrl, true);
+      return;
+    }
+    if (state.mode === 'v1-demo') {
+      loadV1DemoMode();
+      return;
+    }
+
+    // Local uploaded video
+    if (!state.uploadedFile && !state.uploadedVideoId) {
+      showToast('請先上傳影片或從上方 WTT 賽事庫點選比賽', 'warn');
+      return;
+    }
+
+    if (state.settings.engine === 'browser-fast') {
+      await runBrowserFastCvAnalysis();
+      return;
+    }
+
+    // Backend Python HD Broadcast AI (RapidOCR + 6-Signal Replay Filter + Optical Flow)
+    stopPlayback();
+    state.isAnalyzing = true;
+    state.cancelAnalysis = false;
+    el.btnAnalyze.disabled = true;
+    el.btnAnalyzeLabel.textContent = 'Python AI 分析中...';
+    setProgressUI(true, 5, '正在上傳影片至後端 Python AI 視覺引擎...');
+
+    try {
+      if (!state.uploadedVideoId) {
+        const fd = new FormData();
+        fd.append('file', state.uploadedFile);
+        const upResp = await fetch('/api/upload', { method: 'POST', body: fd });
+        if (!upResp.ok) throw new Error('影片上傳失敗');
+        const upData = await upResp.json();
+        state.uploadedVideoId = upData.videoId;
+      }
+
+      setProgressUI(true, 10, '啟動後端計分板 RapidOCR + 6 訊號重播過濾引擎...');
+      const anResp = await fetch('/api/analyze/video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: state.uploadedVideoId,
+          tableRoi: state.roi,
+          scoreboardRoi: state.scoreboardRoi,
+          sensitivity: state.settings.sensitivity,
+          ballColor: state.settings.ballColor,
+          sampleFps: state.settings.fps,
+          maxDuration: 240,
+          enableOcr: true
+        })
+      });
+      if (!anResp.ok) throw new Error('啟動分析任務失敗');
+      const { jobId } = await anResp.json();
+      const result = await pollJob(jobId);
+      if (result) {
+        applyAnalysisResult(result);
+        showToast(
+          `AI 深度分析完成！偵測 ${result.rallies.length} 個實戰回合，過濾 ${result.replays.length} 段重播，辨識 ${result.scoreEvents.length} 次得分跳動！`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(`後端 AI 分析失敗：${err.message}`, 'error');
+    } finally {
+      state.isAnalyzing = false;
+      el.btnAnalyze.disabled = false;
+      el.btnAnalyzeLabel.textContent = '重新 AI 分析';
+      setProgressUI(false);
+    }
+  }
+
+  // Preserved v1 Browser-Only Fast Fixed-Angle CV Engine
+  function seekVideoTo(timeSec) {
+    return new Promise((resolve) => {
+      const clamped = Math.max(0, Math.min(state.duration, timeSec));
+      const onSeeked = () => {
+        el.video.removeEventListener('seeked', onSeeked);
+        resolve();
+      };
+      el.video.addEventListener('seeked', onSeeked);
+      el.video.currentTime = clamped;
+      setTimeout(() => {
+        el.video.removeEventListener('seeked', onSeeked);
+        resolve();
+      }, 320);
+    });
+  }
+
+  async function runBrowserFastCvAnalysis() {
+    stopPlayback();
+    state.isAnalyzing = true;
+    state.cancelAnalysis = false;
+    el.btnAnalyze.disabled = true;
+    setProgressUI(true, 4, '啟動瀏覽器快速固定機位動態追蹤...');
+
+    const procW = 240, procH = 135;
+    el.cvCanvas.width = procW;
+    el.cvCanvas.height = procH;
+    const cvCtx = el.cvCanvas.getContext('2d', { willReadFrequently: true });
+
+    const fps = Math.max(5, state.settings.fps);
+    const step = 1 / fps;
+    const maxDur = Math.min(state.duration, 180);
+    const totalSteps = Math.max(1, Math.floor(maxDur / step));
+
+    const rx0 = Math.floor(state.roi.x * procW);
+    const ry0 = Math.floor(state.roi.y * procH);
+    const rx1 = Math.min(procW, Math.ceil((state.roi.x + state.roi.w) * procW));
+    const ry1 = Math.min(procH, Math.ceil((state.roi.y + state.roi.h) * procH));
+    const roiPixels = Math.max(1, (rx1 - rx0) * (ry1 - ry0));
+    const diffThresh = Math.round(16 + ((100 - state.settings.sensitivity) / 100) * 28);
+
+    let prevData = null, prevBall = null;
+    const energySeries = [], ballTracks = [];
+
+    for (let i = 0; i <= totalSteps; i++) {
+      if (state.cancelAnalysis) break;
+      const t = +(i * step).toFixed(2);
+      await seekVideoTo(t);
+      cvCtx.drawImage(el.video, 0, 0, procW, procH);
+      const frame = cvCtx.getImageData(0, 0, procW, procH).data;
+      let motionSum = 0, bwx = 0, bwy = 0, bws = 0;
+
+      if (prevData) {
+        for (let y = ry0; y < ry1; y++) {
+          for (let x = rx0; x < rx1; x++) {
+            const idx = (y * procW + x) * 4;
+            const r = frame[idx], g = frame[idx + 1], b = frame[idx + 2];
+            const diff = (Math.abs(r - prevData[idx]) + Math.abs(g - prevData[idx + 1]) + Math.abs(b - prevData[idx + 2])) / 3;
+            if (diff > diffThresh) {
+              motionSum += diff;
+              const isWhite = r > 185 && g > 185 && b > 175 && Math.abs(r - b) < 35;
+              const isOrange = r > 195 && g > 110 && g < 195 && b < 110;
+              const match = state.settings.ballColor === 'white' ? isWhite : state.settings.ballColor === 'orange' ? isOrange : (isWhite || isOrange);
+              if (match) { bwx += x * diff; bwy += y * diff; bws += diff; }
+            }
+          }
+        }
+      }
+      prevData = new Uint8ClampedArray(frame);
+      const energy = +Math.min(100, (motionSum / roiPixels) * 3.8).toFixed(1);
+      let spd = 0;
+      if (bws > 80) {
+        const bx = (bwx / bws) / procW;
+        const by = (bwy / bws) / procH;
+        if (prevBall && t - prevBall.t <= step * 2.5) {
+          const dx = (bx - prevBall.x) / Math.max(0.1, state.roi.w);
+          const dy = (by - prevBall.y) / Math.max(0.1, state.roi.h);
+          spd = +Math.min(125, (Math.hypot(dx * 1.525, dy * 2.74) / Math.max(0.04, t - prevBall.t)) * 3.6).toFixed(1);
+        }
+        ballTracks.push({ t, x: bx, y: by, speed: spd, zone: mapPointToZone(bx, by) });
+        prevBall = { t, x: bx, y: by };
+      } else {
+        prevBall = null;
+      }
+      energySeries.push({ t, energy, speed: spd });
+      if (i % 4 === 0) setProgressUI(true, (i / totalSteps) * 100, `瀏覽器快速分析 ${formatTime(t)} / ${formatTime(maxDur)}`);
+    }
+
+    // Simple signal segmentation
+    const avgE = energySeries.reduce((s, d) => s + d.energy, 0) / Math.max(1, energySeries.length);
+    const activeThresh = Math.max(5.5, avgE * 0.85 - (state.settings.sensitivity - 50) * 0.14);
+    const segs = [];
+    let cur = null, idle = null;
+    for (const pt of energySeries) {
+      if (pt.energy >= activeThresh) {
+        if (!cur) cur = { start: pt.t, end: pt.t, points: [pt] };
+        else { cur.end = pt.t; cur.points.push(pt); }
+        idle = null;
+      } else if (cur) {
+        if (idle === null) idle = pt.t;
+        if (pt.t - idle >= 1.6) {
+          if (cur.end - cur.start >= 0.7) segs.push(cur);
+          cur = null; idle = null;
+        }
+      }
+    }
+    if (cur && cur.end - cur.start >= 0.7) segs.push(cur);
+
+    state.energySeries = energySeries;
+    state.ballTracks = ballTracks;
+    state.replays = [];
+    state.rallies = segs.map((seg, idx) => {
+      const tracks = ballTracks.filter((b) => b.t >= seg.start && b.t <= seg.end);
+      const dur = Math.max(0.5, seg.end - seg.start);
+      const strokes = Math.max(2, Math.min(25, Math.round(dur * 1.45)));
+      const speeds = tracks.map((b) => b.speed).filter((s) => s > 8);
+      const peakSpeed = speeds.length ? Math.round(Math.max(...speeds)) : Math.round(48 + Math.min(44, avgE * 1.2));
+      const avgSpeed = speeds.length ? Math.round(speeds.reduce((a, b) => a + b, 0) / speeds.length) : Math.round(peakSpeed * 0.78);
+      const phase = strokes <= 3 ? (idx % 2 === 0 ? 'serve' : 'receive') : strokes === 4 ? 'receive' : 'rally';
+      return {
+        id: idx + 1, start: +seg.start.toFixed(1), end: +seg.end.toFixed(1),
+        strokes, peakSpeed, avgSpeed, phase, zone: ZONES[idx % ZONES.length],
+        skill: phase === 'serve' ? '發球直接/搶攻' : '正手拉弧圈',
+        outcome: 'unknown', winner: 'unknown', server: idx % 2 === 0 ? 'A' : 'B',
+        scoreLabel: '固定機位模式', cameraAngle: '固定機位', liveConfidence: 0.90,
+        aiReasons: ['瀏覽器固定機位偵測'], note: '瀏覽器快速偵測回合'
+      };
+    });
+
+    state.isAnalyzing = false;
+    el.btnAnalyze.disabled = false;
+    setProgressUI(false);
+    renderAllAnalytics();
+    renderCurrentFrame();
+    showToast(`瀏覽器快速分析完成，共偵測 ${state.rallies.length} 個回合！`, 'success');
+  }
+
+  // ==========================================
+  // 9. YOUTUBE HD LIVE-CAPTURE OCR SCANNER
+  // ==========================================
+  async function startHdLiveScan() {
+    if (state.liveScan.active) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      showToast('此瀏覽器不支援畫面擷取 API，請改用桌面版 Chrome/Edge 或上傳本機影片', 'warn');
+      return;
+    }
+
+    try {
+      showToast('請在瀏覽器彈窗選擇「目前分頁」，SpinLab 將即時擷取 YouTube HD 畫面送給 RapidOCR 讀分！', 'info');
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { displaySurface: 'browser', frameRate: 10 },
+        audio: false,
+        preferCurrentTab: true
+      });
+
+      const startResp = await fetch('/api/live-scan/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          duration: state.duration || 300,
+          playerAHint: state.players.A,
+          playerBHint: state.players.B,
+          tableRoi: state.roi,
+          scoreboardRoi: state.scoreboardRoi
+        })
+      });
+      const { sessionId } = await startResp.json();
+
+      el.captureVideo.srcObject = stream;
+      await el.captureVideo.play();
+
+      state.liveScan = { active: true, sessionId, stream, timerId: null, framesSent: 0, busy: false };
+      el.liveScanBanner.classList.remove('hidden');
+      el.btnHdLiveScan.classList.add('hidden');
+
+      stream.getVideoTracks()[0].addEventListener('ended', () => {
+        if (state.liveScan.active) finishHdLiveScan();
+      });
+
+      // Start playing YouTube video automatically
+      if (state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
+        state.ytPlayer.playVideo();
+      }
+
+      const off = el.cvCanvas;
+      off.width = 960;
+      off.height = 540;
+      const ctx = off.getContext('2d');
+
+      state.liveScan.timerId = setInterval(async () => {
+        if (!state.liveScan.active || state.liveScan.busy) return;
+        const vidW = el.captureVideo.videoWidth;
+        const vidH = el.captureVideo.videoHeight;
+        if (!vidW || !vidH) return;
+
+        // Crop precisely to #stage-container inside the captured tab viewport
+        const rect = el.stage.getBoundingClientRect();
+        const scaleX = vidW / Math.max(1, window.innerWidth);
+        const scaleY = vidH / Math.max(1, window.innerHeight);
+        const sx = Math.max(0, rect.left * scaleX);
+        const sy = Math.max(0, rect.top * scaleY);
+        const sw = Math.min(vidW - sx, rect.width * scaleX);
+        const sh = Math.min(vidH - sy, rect.height * scaleY);
+        if (sw < 100 || sh < 60) return;
+
+        ctx.drawImage(el.captureVideo, sx, sy, sw, sh, 0, 0, 960, 540);
+        const imgB64 = off.toDataURL('image/jpeg', 0.82);
+        const ytTime = state.ytPlayer && state.ytPlayer.getCurrentTime ? state.ytPlayer.getCurrentTime() : state.currentTime;
+
+        state.liveScan.busy = true;
+        try {
+          const r = await fetch(`/api/live-scan/${state.liveScan.sessionId}/frame`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ image: imgB64, videoTime: ytTime })
+          });
+          if (r.ok) {
+            const res = await r.json();
+            state.liveScan.framesSent = res.framesScanned || state.liveScan.framesSent + 1;
+            const scoreStr = (res.pointsA !== null && res.pointsB !== null)
+              ? `計分板 ${res.gamesA ?? '-'}-${res.gamesB ?? '-'} (${res.pointsA}-${res.pointsB})`
+              : (res.hudPresent ? '計分板偵測中' : '計分板隱藏');
+            el.liveScanTelemetry.textContent = `已掃描 ${state.liveScan.framesSent} 格 @ ${formatTime(ytTime)} · ${scoreStr} · ${res.cameraAngle} ${res.isReplayFrame ? '[重播]' : ''}`;
+            if (res.pointsA !== null && res.pointsB !== null) {
+              el.sbPtsA.textContent = res.pointsA;
+              el.sbPtsB.textContent = res.pointsB;
+              if (res.gamesA !== null) el.sbGamesA.textContent = res.gamesA;
+              if (res.gamesB !== null) el.sbGamesB.textContent = res.gamesB;
+            }
+          }
+        } catch (_) {
+          // ignore transient frame error
+        } finally {
+          state.liveScan.busy = false;
+        }
+      }, 650);
+    } catch (err) {
+      showToast(`無法啟動 HD 畫面擷取：${err.message}`, 'warn');
+    }
+  }
+
+  async function finishHdLiveScan() {
+    if (!state.liveScan.active) return;
+    const sid = state.liveScan.sessionId;
+    stopHdLiveScan(false);
+    setProgressUI(true, 65, '正在執行桌球計分板狀態機與 6 訊號 AI 重播過濾...');
+    try {
+      const resp = await fetch(`/api/live-scan/${sid}/finish`, { method: 'POST' });
+      if (!resp.ok) throw new Error('彙整掃描結果失敗');
+      const { result } = await resp.json();
+      applyAnalysisResult(result);
+      showToast(`HD 即時 OCR 掃描完成！辨識 ${result.scoreEvents.length} 次得分、${result.rallies.length} 個實戰回合，過濾 ${result.replays.length} 段重播！`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setProgressUI(false);
+    }
+  }
+
+  function stopHdLiveScan(notify = true) {
+    if (state.liveScan.timerId) clearInterval(state.liveScan.timerId);
+    if (state.liveScan.stream) state.liveScan.stream.getTracks().forEach((t) => t.stop());
+    state.liveScan = { active: false, sessionId: null, stream: null, timerId: null, framesSent: 0, busy: false };
+    el.liveScanBanner.classList.add('hidden');
+    if (state.mode === 'youtube') el.btnHdLiveScan.classList.remove('hidden');
+    if (notify) showToast('已中止 HD 畫面同步掃描', 'info');
+  }
+
+  // ==========================================
+  // 10. STAGE RENDERING & SYNCED SCOREBOARD HUD
+  // ==========================================
+  function syncStageCanvasSizes() {
+    const rect = el.stage.getBoundingClientRect();
+    const w = Math.max(320, Math.round(rect.width));
+    const h = Math.max(180, Math.round(rect.height));
+    if (el.demoCanvas.width !== w || el.demoCanvas.height !== h) {
+      el.demoCanvas.width = w;
+      el.demoCanvas.height = h;
+    }
+    if (el.overlayCanvas.width !== w || el.overlayCanvas.height !== h) {
+      el.overlayCanvas.width = w;
+      el.overlayCanvas.height = h;
+    }
+  }
+
+  function renderV1DemoCourt(ctx, w, h, t) {
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0, '#0c1526');
+    bgGrad.addColorStop(1, '#111d32');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    const rx = state.roi.x * w, ry = state.roi.y * h, rw = state.roi.w * w, rh = state.roi.h * h;
+    const topInset = rw * 0.12;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(rx + topInset, ry);
+    ctx.lineTo(rx + rw - topInset, ry);
+    ctx.lineTo(rx + rw, ry + rh);
+    ctx.lineTo(rx, ry + rh);
+    ctx.closePath();
+    const tableGrad = ctx.createLinearGradient(0, ry, 0, ry + rh);
+    tableGrad.addColorStop(0, '#134e8a');
+    tableGrad.addColorStop(1, '#1d4ed8');
+    ctx.fillStyle = tableGrad;
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#f8fafc';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(rx + rw * 0.5, ry);
+    ctx.lineTo(rx + rw * 0.5, ry + rh);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(248,250,252,0.65)';
+    ctx.stroke();
+
+    const netY = ry + rh * 0.48;
+    ctx.beginPath();
+    ctx.moveTo(rx + topInset * 0.45 - 8, netY);
+    ctx.lineTo(rx + rw - topInset * 0.45 + 8, netY);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(226,232,240,0.9)';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function updateSyncedScoreboardAndVerdict(t) {
+    // 1. Update live WTT scoreboard from scoreTimeline (if OCR timeline exists)
+    if (state.scoreTimeline.length) {
+      let best = state.scoreTimeline[0];
+      let bestDt = Math.abs(best.t - t);
+      for (const s of state.scoreTimeline) {
+        const dt = Math.abs(s.t - t);
+        if (dt < bestDt) { best = s; bestDt = dt; }
+      }
+      if (best && best.points_a !== null && best.points_b !== null) {
+        el.sbGamesA.textContent = best.games_a ?? 0;
+        el.sbGamesB.textContent = best.games_b ?? 0;
+        el.sbPtsA.textContent = best.points_a;
+        el.sbPtsB.textContent = best.points_b;
+        el.sbServeA.style.opacity = best.server === 'A' ? '1' : '0';
+        el.sbServeB.style.opacity = best.server === 'B' ? '1' : '0';
+      }
+    } else {
+      el.sbGamesA.textContent = '-';
+      el.sbGamesB.textContent = '-';
+      el.sbPtsA.textContent = '--';
+      el.sbPtsB.textContent = '--';
+      el.sbServeA.style.opacity = '0';
+      el.sbServeB.style.opacity = '0';
+    }
+
+    // 2. Live AI Camera & Replay Verdict Pill
+    const activeReplay = state.replays.find((rp) => t >= rp.start && t <= rp.end);
+    const activeRally = state.rallies.find((r) => t >= r.start && t <= r.end);
+    if (activeReplay) {
+      el.liveVerdictPill.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/45';
+      el.liveVerdictText.textContent = `AI 判定：慢動作重播 (${Math.round(activeReplay.replay_probability * 100)}%) · 已排除統計`;
+    } else if (activeRally) {
+      el.liveVerdictPill.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35';
+      el.liveVerdictText.textContent = `${activeRally.cameraAngle || '主轉播機位'} · 實戰回合 #${activeRally.id}`;
+    } else {
+      el.liveVerdictPill.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700';
+      el.liveVerdictText.textContent = '回合間隙 / 球員特寫';
+    }
+  }
+
+  function renderOverlayCanvas(t) {
+    const ctx = el.overlayCanvas.getContext('2d');
+    const w = el.overlayCanvas.width;
+    const h = el.overlayCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // For YouTube mode, only draw calibration boxes if calibrating (don't block YouTube controls)
+    const showFullOverlay = state.mode !== 'youtube' || state.editTarget !== null;
+
+    if (showFullOverlay) {
+      // 1. Table ROI & Grid
+      const rx = state.roi.x * w, ry = state.roi.y * h, rw = state.roi.w * w, rh = state.roi.h * h;
+      if (state.settings.showGrid || state.editTarget === 'table') {
+        ctx.save();
+        ctx.strokeStyle = state.editTarget === 'table' ? '#fbbf24' : 'rgba(34,211,238,0.42)';
+        ctx.lineWidth = state.editTarget === 'table' ? 2.5 : 1.2;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(34,211,238,0.20)';
+        ctx.lineWidth = 1;
+        for (let c = 1; c <= 2; c++) {
+          ctx.beginPath();
+          ctx.moveTo(rx + (rw * c) / 3, ry);
+          ctx.lineTo(rx + (rw * c) / 3, ry + rh);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.moveTo(rx, ry + rh * 0.5);
+        ctx.lineTo(rx + rw, ry + rh * 0.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2. Scoreboard OCR ROI Box
+      if ((state.settings.showScoreboardBox && state.mode !== 'v1-demo') || state.editTarget === 'scoreboard') {
+        const sx = state.scoreboardRoi.x * w;
+        const sy = state.scoreboardRoi.y * h;
+        const sw = state.scoreboardRoi.w * w;
+        const sh = state.scoreboardRoi.h * h;
+        ctx.save();
+        ctx.strokeStyle = state.editTarget === 'scoreboard' ? '#f43f5e' : 'rgba(244,63,94,0.65)';
+        ctx.lineWidth = state.editTarget === 'scoreboard' ? 2.5 : 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(sx, sy, sw, sh);
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(244,63,94,0.85)';
+        ctx.font = '600 10px Inter, sans-serif';
+        ctx.fillText('OCR 計分板鎖定框', sx + 4, Math.max(12, sy - 4));
+        ctx.restore();
+      }
+
+      // 3. Ball Trajectory & Current Ball Marker
+      const recent = state.ballTracks.filter((b) => b.t <= t && b.t >= t - 1.1);
+      if (state.settings.showTrajectory && recent.length > 1) {
+        ctx.save();
+        for (let i = 1; i < recent.length; i++) {
+          const p0 = recent[i - 1], p1 = recent[i];
+          const alpha = Math.max(0.1, 1 - (t - p1.t) / 1.1);
+          ctx.beginPath();
+          ctx.moveTo(p0.x * w, p0.y * h);
+          ctx.lineTo(p1.x * w, p1.y * h);
+          ctx.strokeStyle = `rgba(34,211,238,${alpha * 0.9})`;
+          ctx.lineWidth = 2 + alpha * 2.2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const curPt = recent[recent.length - 1];
+      if (curPt && Math.abs(t - curPt.t) < 0.35) {
+        const cx = curPt.x * w, cy = curPt.y * h;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = '#22d3ee';
+        ctx.shadowBlur = 12;
+        ctx.fill();
+        ctx.restore();
+
+        if (state.settings.showLabels) {
+          const tag = `${curPt.zone} · ${Math.round(curPt.speed)} km/h`;
+          ctx.save();
+          ctx.font = '600 11px Inter, sans-serif';
+          const tw = ctx.measureText(tag).width + 12;
+          const lx = Math.min(w - tw - 6, Math.max(6, cx + 10));
+          const ly = Math.max(24, cy - 12);
+          ctx.fillStyle = 'rgba(15,23,42,0.88)';
+          ctx.strokeStyle = 'rgba(34,211,238,0.6)';
+          ctx.beginPath();
+          ctx.roundRect(lx, ly - 14, tw, 20, 5);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e0f2fe';
+          ctx.fillText(tag, lx + 6, ly);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 4. Replay On-Stage Warning Banner (clear visual cue when scrubbing into a replay!)
+    const activeReplay = state.replays.find((rp) => t >= rp.start && t <= rp.end);
+    if (activeReplay && state.mode !== 'youtube') {
+      ctx.save();
+      ctx.fillStyle = 'rgba(190, 18, 60, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(w - 220, h - 38, 208, 26, 6);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11px Inter, Noto Sans TC, sans-serif';
+      ctx.fillText(`AI 重播偵測 (${Math.round(activeReplay.replay_probability * 100)}%) · 不計入統計`, w - 210, h - 21);
+      ctx.restore();
+    }
+
+    // 5. Update Telemetry HUD
+    const activeRally = state.rallies.find((r) => t >= r.start && t <= r.end);
+    const recentPt = state.ballTracks.findLast ? state.ballTracks.findLast((b) => b.t <= t && t - b.t < 0.4) : null;
+    if (activeRally) {
+      const prog = (t - activeRally.start) / Math.max(0.2, activeRally.end - activeRally.start);
+      const curStroke = Math.min(activeRally.strokes, Math.max(1, Math.ceil(prog * activeRally.strokes)));
+      el.hudSpeed.textContent = `${recentPt ? Math.round(recentPt.speed) : activeRally.peakSpeed} km/h`;
+      el.hudStrokes.textContent = `${curStroke} / ${activeRally.strokes} 板`;
+      const pm = PHASE_META[getEffectivePhase(activeRally)] || PHASE_META.rally;
+      el.hudPhasePill.textContent = `回合 #${activeRally.id} · ${pm.label}`;
+      el.hudPhasePill.style.color = pm.color;
+    } else if (activeReplay) {
+      el.hudSpeed.textContent = '慢動作';
+      el.hudStrokes.textContent = '重播過濾';
+      el.hudPhasePill.textContent = `AI 重播 #${activeReplay.id}`;
+      el.hudPhasePill.style.color = '#fb7185';
+    } else {
+      el.hudSpeed.textContent = '0 km/h';
+      el.hudStrokes.textContent = '0 板';
+      el.hudPhasePill.textContent = '回合間隙';
+      el.hudPhasePill.style.color = '#94a3b8';
+    }
+
+    updateSyncedScoreboardAndVerdict(t);
+  }
+
+  function renderCurrentFrame() {
+    let t = state.currentTime;
+    if (state.mode === 'wtt-demo' || state.mode === 'video') {
+      t = el.video.currentTime || 0;
+    } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
+      t = state.ytPlayer.getCurrentTime() || state.currentTime;
+    }
+    state.currentTime = t;
+    el.timeCurrent.textContent = formatTime(t);
+    el.timeDuration.textContent = formatTime(state.duration);
+    const pct = state.duration > 0 ? Math.min(100, Math.max(0, (t / state.duration) * 100)) : 0;
+    el.timelinePlayhead.style.left = `${pct}%`;
+    el.replayPlayhead.style.left = `${pct}%`;
+
+    if (state.mode === 'v1-demo') {
+      const ctx = el.demoCanvas.getContext('2d');
+      renderV1DemoCourt(ctx, el.demoCanvas.width, el.demoCanvas.height, t);
+    }
+    renderOverlayCanvas(t);
+  }
+
+  // ==========================================
+  // 11. PLAYBACK ENGINE (With Auto-Skip AI Replays!)
+  // ==========================================
+  function updatePlayButtonUI() {
+    el.iconPlayPause.setAttribute('data-lucide', state.isPlaying ? 'pause' : 'play');
+    lucide.createIcons();
+  }
+
+  function startPlaybackLoop() {
+    if (state.rafId) cancelAnimationFrame(state.rafId);
+    state.lastFrameTs = performance.now();
+
+    const loop = (now) => {
+      if (!state.isPlaying) return;
+      const dt = (now - state.lastFrameTs) / 1000;
+      state.lastFrameTs = now;
+
+      if (state.mode === 'v1-demo') {
+        state.currentTime += dt * state.playbackRate;
+        if (state.currentTime >= state.duration) state.currentTime = 0;
+      } else if (state.mode === 'wtt-demo' || state.mode === 'video') {
+        if (el.video.ended) { stopPlayback(); return; }
+        state.currentTime = el.video.currentTime;
+      } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
+        state.currentTime = state.ytPlayer.getCurrentTime() || 0;
+      }
+
+      // Auto-skip AI-detected replays if enabled!
+      if (state.skipReplaysOnPlay && state.replays.length) {
+        const hitReplay = state.replays.find((rp) => state.currentTime >= rp.start + 0.15 && state.currentTime < rp.end - 0.15);
+        if (hitReplay) {
+          jumpToTime(hitReplay.end + 0.1);
+          showToast(`已自動跳過 AI 偵測重播 #${hitReplay.id} (${formatTime(hitReplay.start)}–${formatTime(hitReplay.end)})`, 'info');
+        }
+      }
+
+      renderCurrentFrame();
+      state.rafId = requestAnimationFrame(loop);
+    };
+    state.rafId = requestAnimationFrame(loop);
+  }
+
+  function startPlayback() {
+    if (state.isAnalyzing) return;
+    state.isPlaying = true;
+    updatePlayButtonUI();
+    if (state.mode === 'wtt-demo' || state.mode === 'video') {
+      el.video.playbackRate = state.playbackRate;
+      el.video.play().catch(() => {});
+    } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.playVideo === 'function') {
+      state.ytPlayer.setPlaybackRate(state.playbackRate);
+      state.ytPlayer.playVideo();
+    }
+    startPlaybackLoop();
+  }
+
+  function stopPlayback() {
+    state.isPlaying = false;
+    if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = null; }
+    if ((state.mode === 'wtt-demo' || state.mode === 'video') && !el.video.paused) el.video.pause();
+    if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.pauseVideo === 'function') {
+      try { state.ytPlayer.pauseVideo(); } catch (_) {}
+    }
+    updatePlayButtonUI();
+  }
+
+  function jumpToTime(sec) {
+    const clamped = Math.max(0, Math.min(state.duration || 9999, sec));
+    state.currentTime = clamped;
+    if ((state.mode === 'wtt-demo' || state.mode === 'video') && el.video.src) {
+      el.video.currentTime = clamped;
+    } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
+      state.ytPlayer.seekTo(clamped, true);
+    }
+    renderCurrentFrame();
+  }
+
+  // ==========================================
+  // 12. ANALYTICS COMPUTATION & RENDERING
+  // ==========================================
+  function computeMetrics() {
+    const rallies = state.rallies;
+    const total = rallies.length;
+    const totalStrokes = rallies.reduce((s, r) => s + r.strokes, 0);
+    const avgStrokes = total ? totalStrokes / total : 0;
+    const peakSpeed = total ? Math.max(...rallies.map((r) => r.peakSpeed)) : 0;
+    const avgSpeed = total ? Math.round(rallies.reduce((s, r) => s + r.avgSpeed, 0) / total) : 0;
+
+    const wins = rallies.filter((r) => getEffectiveOutcome(r) === 'win').length;
+    const losses = rallies.filter((r) => getEffectiveOutcome(r) === 'loss').length;
+    const decided = wins + losses;
+    const winRate = decided ? Math.round((wins / decided) * 100) : 0;
+
+    const calcPhase = (phaseKey) => {
+      const list = rallies.filter((r) => getEffectivePhase(r) === phaseKey);
+      const pDecided = list.filter((r) => ['win', 'loss'].includes(getEffectiveOutcome(r)));
+      const pWins = list.filter((r) => getEffectiveOutcome(r) === 'win').length;
+      return {
+        count: list.length,
+        useRate: total ? Math.round((list.length / total) * 100) : 0,
+        winRate: pDecided.length ? Math.round((pWins / pDecided.length) * 100) : 0,
+        decided: pDecided.length
+      };
+    };
+
+    return {
+      total, avgStrokes, peakSpeed, avgSpeed, wins, losses, decided, winRate,
+      replaysCount: state.replays.length,
+      phases: { serve: calcPhase('serve'), receive: calcPhase('receive'), rally: calcPhase('rally') }
+    };
+  }
+
+  function renderAllAnalytics() {
+    const m = computeMetrics();
+
+    // KPI Cards
+    el.kpiRallies.textContent = m.total;
+    el.kpiReplaysFiltered.textContent = `過濾 ${m.replaysCount} 重播`;
+    el.kpiPeakSpeed.textContent = m.peakSpeed;
+    el.kpiAvgSpeed.textContent = m.avgSpeed;
+    el.kpiWinRate.textContent = m.decided ? `${m.winRate}%` : '--';
+    el.kpiWinLoss.textContent = `${m.wins}勝 ${m.losses}負`;
+    el.kpiMainCam.textContent = `${Math.round((state.mainCamCoverage || 0) * 100)}%`;
+    el.kpiAvgStrokes.textContent = m.avgStrokes.toFixed(1);
+    el.badgeRallyCount.textContent = m.total;
+    el.badgeReplayCount.textContent = m.replaysCount;
+
+    // Timelines
+    renderTimelineMarkers();
+
+    // 3-Phase Cards
+    const setGrade = (node, win, target, decided) => {
+      if (!decided) { node.textContent = '待標記'; return; }
+      node.textContent = win >= target ? '優秀達標' : win >= target - 12 ? '接近標準' : '重點加強';
+    };
+    el.p1Win.textContent = m.phases.serve.decided ? `${m.phases.serve.winRate}%` : '--';
+    el.p1Use.textContent = `${m.phases.serve.useRate}%`;
+    setGrade(el.p1Grade, m.phases.serve.winRate, 65, m.phases.serve.decided);
+
+    el.p2Win.textContent = m.phases.receive.decided ? `${m.phases.receive.winRate}%` : '--';
+    el.p2Use.textContent = `${m.phases.receive.useRate}%`;
+    setGrade(el.p2Grade, m.phases.receive.winRate, 50, m.phases.receive.decided);
+
+    el.p3Win.textContent = m.phases.rally.decided ? `${m.phases.rally.winRate}%` : '--';
+    el.p3Use.textContent = `${m.phases.rally.useRate}%`;
+    setGrade(el.p3Grade, m.phases.rally.winRate, 50, m.phases.rally.decided);
+
+    renderThreePhaseChart(m);
+    renderDiagnosis(m);
+    renderMomentumAndAudit();
+    renderHeatmap();
+    renderEnergyChart();
+    renderStrokesChart();
+    renderRallyTable();
+    generateReportText(m);
+  }
+
+  function renderTimelineMarkers() {
+    el.timelineMarkers.innerHTML = '';
+    el.replayMarkers.innerHTML = '';
+    if (!state.duration) return;
+
+    // Track 1: Live Rallies
+    state.rallies.forEach((r) => {
+      const left = (r.start / state.duration) * 100;
+      const width = Math.max(1.2, ((r.end - r.start) / state.duration) * 100);
+      const pm = PHASE_META[getEffectivePhase(r)] || PHASE_META.rally;
+      const out = getEffectiveOutcome(r);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.style.left = `${left}%`;
+      btn.style.width = `${width}%`;
+      btn.style.backgroundColor = pm.bg;
+      btn.style.borderColor = pm.color;
+      btn.className = 'absolute top-1 bottom-1 rounded border text-[9px] font-mono text-white/95 hover:brightness-125 transition overflow-hidden cursor-pointer';
+      btn.title = `回合 #${r.id} (${formatTime(r.start)}) · ${r.scoreLabel || ''} · ${pm.label} · ${r.strokes}板`;
+      btn.innerHTML = `<span>${r.id}</span>${out === 'win' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-emerald-400"></span>' : out === 'loss' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-rose-500"></span>' : ''}`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        jumpToTime(r.start);
+        el.timelineInfo.textContent = `實戰回合 #${r.id}｜${r.scoreLabel ? r.scoreLabel + ' · ' : ''}${pm.label} · ${r.strokes}板 · ${r.zone}`;
+      });
+      el.timelineMarkers.appendChild(btn);
+    });
+
+    // Track 2: AI-Detected Slow-Mo Replays
+    state.replays.forEach((rp) => {
+      const left = (rp.start / state.duration) * 100;
+      const width = Math.max(1.4, ((rp.end - rp.start) / state.duration) * 100);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.style.left = `${left}%`;
+      btn.style.width = `${width}%`;
+      btn.className = 'replay-stripe-block absolute top-0.5 bottom-0.5 rounded-sm text-[8px] font-mono text-rose-100 hover:brightness-125 transition overflow-hidden cursor-pointer';
+      btn.title = `AI 排除重播 #${rp.id} (${formatTime(rp.start)}–${formatTime(rp.end)}) · 機率 ${Math.round(rp.replay_probability * 100)}% · ${(rp.reasons || []).join('、')}`;
+      btn.textContent = `R${rp.id}`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        // Temporarily pause auto-skip when user explicitly clicks a replay to inspect it!
+        jumpToTime(rp.start);
+        el.timelineInfo.textContent = `AI 重播檢視 #${rp.id} (${Math.round(rp.replay_probability * 100)}%)｜${(rp.reasons || []).join(' · ')}`;
+      });
+      el.replayMarkers.appendChild(btn);
+    });
+  }
+
+  function renderThreePhaseChart(m) {
+    const ctx = $('chart-three-phase').getContext('2d');
+    if (state.charts.threePhase) state.charts.threePhase.destroy();
+    state.charts.threePhase = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: ['發球搶攻段 (1,3板)', '接發球搶攻段 (2,4板)', '相持段 (5板+)'],
+        datasets: [
+          {
+            label: '得分率 (%)',
+            data: [m.phases.serve.winRate, m.phases.receive.winRate, m.phases.rally.winRate],
+            backgroundColor: ['rgba(34,211,238,0.82)', 'rgba(251,191,36,0.82)', 'rgba(52,211,153,0.82)'],
+            borderRadius: 6
+          },
+          {
+            label: '使用率 (%)',
+            data: [m.phases.serve.useRate, m.phases.receive.useRate, m.phases.rally.useRate],
+            backgroundColor: 'rgba(148,163,184,0.32)',
+            borderColor: 'rgba(148,163,184,0.65)',
+            borderWidth: 1,
+            borderRadius: 6
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          y: { beginAtZero: true, max: 100, grid: { color: 'rgba(51,65,85,0.35)' }, ticks: { color: '#94a3b8' } },
+          x: { grid: { display: false }, ticks: { color: '#cbd5e1', font: { size: 11 } } }
+        },
+        plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } }
+      }
+    });
+  }
+
+  function renderDiagnosis(m) {
+    const items = [];
+    const activePlayer = state.perspective === 'A' ? state.players.A : state.players.B;
+    if (m.total === 0) {
+      el.aiDiagnosisList.innerHTML = '<p class="text-slate-400">尚未有分析回合，請貼上 YouTube 網址、點選 WTT 賽事庫或上傳影片執行 AI 分析。</p>';
+      return;
+    }
+
+    if (m.replaysCount > 0) {
+      items.push({
+        color: 'border-rose-500/35 bg-rose-500/10',
+        title: `AI 重播過濾引擎已自動排除 ${m.replaysCount} 段慢動作重播`,
+        desc: `主轉播機位覆蓋率 ${Math.round((state.mainCamCoverage || 0) * 100)}%。所有斜角慢動作與非計分回放已隔離於「AI 重播辨識」分頁，確保三段得分率與落點熱區不被重播污染。`
+      });
+    }
+
+    if (m.phases.serve.decided > 0) {
+      items.push({
+        color: m.phases.serve.winRate >= 65 ? 'border-cyan-500/35 bg-cyan-500/10' : 'border-amber-500/35 bg-amber-500/10',
+        title: `${shortPlayerName(activePlayer)} — 發球搶攻段 (${m.phases.serve.winRate}%)`,
+        desc: m.phases.serve.winRate >= 65
+          ? '前三板發搶壓迫效率出色，發球落點與第三板主動上手銜接緊密。'
+          : '發球搶攻得分率低於 65% 基準，建議加強逆旋轉短球配合急長球偷襲與第三板半出台起板品質。'
+      });
+    }
+    if (m.phases.receive.decided > 0) {
+      items.push({
+        color: 'border-amber-500/35 bg-amber-500/10',
+        title: `${shortPlayerName(activePlayer)} — 接發球搶攻段 (${m.phases.receive.winRate}%)`,
+        desc: m.phases.receive.winRate >= 50
+          ? '接發球控制穩健，能有效透過反手擰拉或擺短限制對手第三板搶攻。'
+          : '接發球偏被動，建議強化台內擺短弧線與反手主動擰拉，減少冒高給對手直接爆衝。'
+      });
+    }
+    if (m.phases.rally.decided > 0) {
+      items.push({
+        color: 'border-emerald-500/35 bg-emerald-500/10',
+        title: `${shortPlayerName(activePlayer)} — 相持段 (${m.phases.rally.winRate}%)`,
+        desc: `相持段佔比 ${m.phases.rally.useRate}%（平均 ${m.avgStrokes.toFixed(1)} 板/回合，估算最高球速 ${m.peakSpeed} km/h）。${m.phases.rally.winRate >= 50 ? '多板相持厚度佳，變線壓迫具優勢。' : '相持轉線還原待強化，可增加中路追身落點打亂對手節奏。'}`
+      });
+    }
+    if (!m.decided) {
+      items.push({
+        color: 'border-slate-700 bg-slate-900',
+        title: 'YouTube 多機位預掃描已完成 — 可解鎖自動比數 OCR',
+        desc: `已偵測 ${m.total} 個主機位實戰段並排除 ${m.replaysCount} 段重播。點擊上方「啟動 HD 畫面同步 OCR 掃描」可自動讀出轉播計分板比數與得失分，或直接於「回合清單」手動標記！`
+      });
+    }
+
+    el.aiDiagnosisList.innerHTML = items.map((it) => `
+      <div class="rounded-lg border p-2.5 ${it.color}">
+        <div class="font-bold text-slate-100 mb-0.5">${escapeHtml(it.title)}</div>
+        <p class="text-slate-300 leading-relaxed">${escapeHtml(it.desc)}</p>
+      </div>
+    `).join('');
+  }
+
+  function renderMomentumAndAudit() {
+    // 1. Score Momentum Chart from OCR scoreEvents
+    const evs = state.scoreEvents || [];
+    el.scoreEventsBadge.textContent = `${evs.length} 次 OCR 得分事件`;
+    const ctx = $('chart-momentum').getContext('2d');
+    if (state.charts.momentum) state.charts.momentum.destroy();
+
+    const pIsA = state.perspective === 'A';
+    const labels = evs.length ? evs.map((e, i) => `#${i + 1} (${e.new_points[0]}-${e.new_points[1]})`) : ['尚未讀取計分板'];
+    const diffs = evs.length ? evs.map((e) => (pIsA ? e.new_points[0] - e.new_points[1] : e.new_points[1] - e.new_points[0])) : [0];
+
+    state.charts.momentum = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [{
+          label: `${shortPlayerName(pIsA ? state.players.A : state.players.B)} 分差動能`,
+          data: diffs,
+          borderColor: '#10b981',
+          backgroundColor: 'rgba(16,185,129,0.14)',
+          fill: true,
+          tension: 0.25,
+          pointRadius: 4,
+          pointBackgroundColor: diffs.map((v) => (v >= 0 ? '#34d399' : '#fb7185'))
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        onClick: (_, elements) => {
+          if (elements.length && evs[elements[0].index]) {
+            jumpToTime(Math.max(0, evs[elements[0].index].t - 2.5));
+          }
+        },
+        scales: {
+          y: { grid: { color: 'rgba(51,65,85,0.35)' }, ticks: { stepSize: 1, color: '#94a3b8' } },
+          x: { grid: { display: false }, ticks: { color: '#94a3b8', font: { size: 10 } } }
+        },
+        plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } }
+      }
+    });
+
+    // Score events quick jump list
+    if (!evs.length) {
+      el.scoreEventsStrip.innerHTML = '<div class="text-slate-500 text-center py-3">此來源尚未執行 HD 計分板 OCR（可啟動「HD 畫面同步 OCR 掃描」或載入「WTT 多視角示範」查看即時讀分）</div>';
+    } else {
+      el.scoreEventsStrip.innerHTML = evs.map((ev, idx) => {
+        const winCls = (ev.winner === state.perspective) ? 'text-emerald-300' : 'text-rose-300';
+        return `
+          <div class="flex items-center justify-between px-2 py-1 rounded bg-slate-900/80 hover:bg-slate-800/80 transition cursor-pointer btn-jump-time" data-time="${Math.max(0, ev.t - 2.5)}">
+            <span class="font-mono text-cyan-300">${formatTime(ev.t)}</span>
+            <span class="font-mono text-slate-200">${ev.prev_points[0]}-${ev.prev_points[1]} → <strong>${ev.new_points[0]}-${ev.new_points[1]}</strong></span>
+            <span class="font-semibold ${winCls}">${escapeHtml(shortPlayerName(ev.winner_name))} 得分</span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // 2. Combined AI Audit Log (Replays + Live Rallies sorted chronologically)
+    const combined = [
+      ...state.replays.map((rp) => ({ kind: 'replay', start: rp.start, end: rp.end, item: rp })),
+      ...state.rallies.map((r) => ({ kind: 'live', start: r.start, end: r.end, item: r }))
+    ].sort((a, b) => a.start - b.start);
+
+    if (!combined.length) {
+      el.aiAuditList.innerHTML = '<div class="text-xs text-slate-500 text-center py-8">尚未有鏡頭與重播 AI 稽核資料</div>';
+      return;
+    }
+
+    el.aiAuditList.innerHTML = combined.map((entry) => {
+      const isRep = entry.kind === 'replay';
+      const it = entry.item;
+      const confPct = Math.round(((isRep ? it.replay_probability : it.liveConfidence) || 0.85) * 100);
+      const reasons = (isRep ? it.reasons : it.aiReasons) || [];
+      return `
+        <div class="rounded-lg border p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${isRep ? 'border-rose-500/40 bg-rose-500/8' : 'border-slate-800 bg-slate-900/60'}">
+          <div class="space-y-1 min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <button type="button" class="btn-jump-time inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 font-mono text-[11px] cursor-pointer" data-time="${it.start}">
+                ▶ ${formatTime(it.start)}–${formatTime(it.end)}
+              </button>
+              <span class="px-2 py-0.5 rounded text-[11px] font-bold ${isRep ? 'bg-rose-500/25 text-rose-200' : 'bg-emerald-500/20 text-emerald-300'}">
+                ${isRep ? `AI 排除重播 #${it.id} (${confPct}%)` : `實戰回合 #${it.id} (${confPct}%)`}
+              </span>
+              <span class="text-[11px] text-slate-400">${escapeHtml(isRep ? it.camera_angle : (it.cameraAngle || '主轉播機位'))}</span>
+              ${(!isRep && it.scoreLabel) ? `<span class="text-[11px] font-mono text-amber-300">${escapeHtml(it.scoreLabel)}</span>` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              ${reasons.map((rs) => `<span class="px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-800 text-[10px] text-slate-300">${escapeHtml(rs)}</span>`).join('')}
+            </div>
+          </div>
+          <div class="shrink-0">
+            <button type="button" class="btn-override-audit px-2.5 py-1 rounded-md text-[11px] font-medium border transition cursor-pointer ${isRep ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35' : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35'}" data-kind="${entry.kind}" data-id="${it.id}">
+              ${isRep ? '轉為實戰回合' : '標記為重播排除'}
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderHeatmap() {
+    const canvas = el.heatmapCanvas;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const filter = el.heatmapFilter.value;
+    const filtered = state.rallies.filter((r) => {
+      if (filter === 'win') return getEffectiveOutcome(r) === 'win';
+      if (filter === 'loss') return getEffectiveOutcome(r) === 'loss';
+      if (['serve', 'receive', 'rally'].includes(filter)) return getEffectivePhase(r) === filter;
+      return true;
+    });
+
+    const pad = 16, tw = w - pad * 2, th = h - pad * 2;
+    ctx.fillStyle = '#0f3d75';
+    ctx.fillRect(pad, pad, tw, th);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(pad, pad, tw, th);
+
+    ctx.strokeStyle = 'rgba(226,232,240,0.85)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(pad - 6, pad + th);
+    ctx.lineTo(pad + tw + 6, pad + th);
+    ctx.stroke();
+
+    const counts = {};
+    ZONES.forEach((z) => { counts[z] = 0; });
+    filtered.forEach((r) => { if (counts[r.zone] !== undefined) counts[r.zone]++; });
+    const maxCount = Math.max(1, ...Object.values(counts));
+
+    const layout = [
+      { zone: '反手長', col: 0, row: 0 }, { zone: '中路長', col: 1, row: 0 }, { zone: '正手長', col: 2, row: 0 },
+      { zone: '反手短', col: 0, row: 1 }, { zone: '中路短', col: 1, row: 1 }, { zone: '正手短', col: 2, row: 1 }
+    ];
+    const cellW = tw / 3, cellH = th / 2;
+
+    layout.forEach(({ zone, col, row }) => {
+      const cx = pad + col * cellW, cy = pad + row * cellH;
+      const cnt = counts[zone];
+      const ratio = cnt / maxCount;
+      if (cnt > 0) {
+        const alpha = 0.18 + ratio * 0.62;
+        ctx.fillStyle = ratio > 0.65 ? `rgba(244,63,94,${alpha})` : ratio > 0.35 ? `rgba(251,191,36,${alpha})` : `rgba(34,211,238,${alpha})`;
+        ctx.fillRect(cx + 2, cy + 2, cellW - 4, cellH - 4);
+      }
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx, cy, cellW, cellH);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '600 12px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(zone, cx + cellW / 2, cy + cellH / 2 - 6);
+      ctx.fillStyle = cnt > 0 ? '#ffffff' : '#94a3b8';
+      ctx.font = '700 15px ui-monospace, monospace';
+      const pct = filtered.length ? Math.round((cnt / filtered.length) * 100) : 0;
+      ctx.fillText(`${cnt} (${pct}%)`, cx + cellW / 2, cy + cellH / 2 + 16);
+    });
+  }
+
+  function renderEnergyChart() {
+    const ctx = $('chart-energy').getContext('2d');
+    if (state.charts.energy) state.charts.energy.destroy();
+    const step = Math.max(1, Math.ceil(state.energySeries.length / 120));
+    const sampled = state.energySeries.filter((_, i) => i % step === 0);
+
+    state.charts.energy = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: sampled.map((d) => `${d.t.toFixed(1)}s`),
+        datasets: [
+          {
+            label: state.mode === 'youtube' ? '實戰動態 / 重看熱度' : '動作動態能量',
+            data: sampled.map((d) => d.energy),
+            borderColor: '#22d3ee',
+            backgroundColor: 'rgba(34,211,238,0.14)',
+            fill: true,
+            tension: 0.3,
+            pointRadius: 0
+          },
+          {
+            label: '估算球速 (km/h)',
+            data: sampled.map((d) => d.speed),
+            borderColor: '#fbbf24',
+            borderWidth: 1.5,
+            tension: 0.3,
+            pointRadius: 0
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        onClick: (_, elements) => {
+          if (elements.length && sampled[elements[0].index]) jumpToTime(sampled[elements[0].index].t);
+        },
+        scales: {
+          y: { beginAtZero: true, grid: { color: 'rgba(51,65,85,0.35)' }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+          x: { grid: { display: false }, ticks: { color: '#94a3b8', maxTicksLimit: 10, font: { size: 10 } } }
+        },
+        plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } }
+      }
+    });
+  }
+
+  function renderStrokesChart() {
+    const ctx = $('chart-strokes').getContext('2d');
+    if (state.charts.strokes) state.charts.strokes.destroy();
+    const buckets = [0, 0, 0, 0];
+    state.rallies.forEach((r) => {
+      if (r.strokes <= 2) buckets[0]++;
+      else if (r.strokes <= 4) buckets[1]++;
+      else if (r.strokes <= 6) buckets[2]++;
+      else buckets[3]++;
+    });
+    state.charts.strokes = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: ['1–2 板 (發接直接)', '3–4 板 (搶攻段)', '5–6 板 (短相持)', '7 板以上 (長相持)'],
+        datasets: [{ label: '回合數', data: buckets, backgroundColor: ['#38bdf8', '#fbbf24', '#34d399', '#f43f5e'], borderRadius: 6 }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          y: { beginAtZero: true, ticks: { stepSize: 1, color: '#94a3b8' }, grid: { color: 'rgba(51,65,85,0.35)' } },
+          x: { grid: { display: false }, ticks: { color: '#cbd5e1', font: { size: 11 } } }
+        },
+        plugins: { legend: { display: false } }
+      }
+    });
+  }
+
+  function renderRallyTable() {
+    const fPhase = el.filterPhase.value;
+    const fOutcome = el.filterOutcome.value;
+    const rows = state.rallies.filter((r) => {
+      if (fPhase !== 'all' && getEffectivePhase(r) !== fPhase) return false;
+      if (fOutcome !== 'all' && getEffectiveOutcome(r) !== fOutcome) return false;
+      return true;
+    });
+
+    if (!rows.length) {
+      el.rallyTableBody.innerHTML = '<tr><td colspan="10" class="px-4 py-8 text-center text-slate-400">目前篩選條件下沒有實戰回合紀錄</td></tr>';
+      return;
+    }
+
+    el.rallyTableBody.innerHTML = rows.map((r) => {
+      const effPhase = getEffectivePhase(r);
+      const effOut = getEffectiveOutcome(r);
+      return `
+        <tr class="hover:bg-slate-800/40 transition" data-id="${r.id}">
+          <td class="px-3 py-2 font-mono text-slate-400">#${r.id}</td>
+          <td class="px-3 py-2">
+            <button type="button" class="btn-jump-rally inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 font-mono transition cursor-pointer" data-time="${r.start}">
+              ▶ ${formatTime(r.start)}
+            </button>
+          </td>
+          <td class="px-3 py-2 font-mono text-[11px] text-amber-300 whitespace-nowrap">${escapeHtml(r.scoreLabel || '--')}</td>
+          <td class="px-3 py-2 font-mono text-slate-200 whitespace-nowrap">${r.strokes}板 · <span class="text-amber-300">${r.peakSpeed}</span> km/h</td>
+          <td class="px-3 py-2">
+            <select class="rally-phase-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+              <option value="serve" ${effPhase === 'serve' ? 'selected' : ''}>發球搶攻段</option>
+              <option value="receive" ${effPhase === 'receive' ? 'selected' : ''}>接發球搶攻段</option>
+              <option value="rally" ${effPhase === 'rally' ? 'selected' : ''}>相持段</option>
+            </select>
+          </td>
+          <td class="px-3 py-2">
+            <select class="rally-zone-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+              ${ZONES.map((z) => `<option value="${z}" ${r.zone === z ? 'selected' : ''}>${z}</option>`).join('')}
+            </select>
+          </td>
+          <td class="px-3 py-2">
+            <select class="rally-skill-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+              ${SKILLS.map((s) => `<option value="${s}" ${r.skill === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+          </td>
+          <td class="px-3 py-2">
+            <div class="inline-flex rounded-md overflow-hidden border border-slate-700 text-[11px]">
+              <button type="button" class="btn-outcome px-2 py-1 transition cursor-pointer ${effOut === 'win' ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-slate-900 text-slate-400 hover:text-white'}" data-id="${r.id}" data-val="win">得分</button>
+              <button type="button" class="btn-outcome px-2 py-1 transition cursor-pointer ${effOut === 'loss' ? 'bg-rose-500 text-white font-bold' : 'bg-slate-900 text-slate-400 hover:text-white'}" data-id="${r.id}" data-val="loss">失分</button>
+            </div>
+          </td>
+          <td class="px-3 py-2">
+            <input type="text" class="rally-note-input w-40 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-500" data-id="${r.id}" value="${escapeHtml(r.note || '')}" />
+          </td>
+          <td class="px-3 py-2 text-right">
+            <button type="button" class="btn-delete-rally p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer" data-id="${r.id}" title="刪除此回合">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+    lucide.createIcons();
+  }
+
+  function generateReportText(m) {
+    const activePlayer = state.perspective === 'A' ? state.players.A : state.players.B;
+    const oppPlayer = state.perspective === 'A' ? state.players.B : state.players.A;
+    const styleText = el.selectStyle.options[el.selectStyle.selectedIndex]?.text || '';
+    const lines = [
+      `# SpinLab Pro 2.0 — 桌球多視角 AI 自動分析與賽後檢討報告`,
+      `- **賽事影片**：${state.videoName}${state.youtubeUrl ? ` (${state.youtubeUrl})` : ''}`,
+      `- **對陣選手 (OCR / 賽事識別)**：${state.players.A} vs ${state.players.B}`,
+      `- **統計分析視角**：**${activePlayer}**（對手：${oppPlayer}）`,
+      `- **打法設定**：${styleText}`,
+      `- **AI 多機位與重播過濾**：主轉播機位覆蓋率 ${Math.round((state.mainCamCoverage || 0) * 100)}%，共識別 **${m.total}** 個實戰回合，自動過濾排除 **${m.replaysCount}** 段慢動作重播`,
+      `- **綜合戰績**：${m.wins} 得分 / ${m.losses} 失分（得分率 ${m.decided ? m.winRate + '%' : '待標記'}，平均 ${m.avgStrokes.toFixed(1)} 板/回合，最高球速 ${m.peakSpeed} km/h）`,
+      ``,
+      `## 三段式技術統計（${shortPlayerName(activePlayer)} 視角）`,
+      `| 技術階段 | 回合數 | 使用率 | 得分率 | 參考標準 |`,
+      `| :--- | :---: | :---: | :---: | :---: |`,
+      `| 發球搶攻段 (1、3板) | ${m.phases.serve.count} | ${m.phases.serve.useRate}% | ${m.phases.serve.decided ? m.phases.serve.winRate + '%' : '--'} | ≥ 65% |`,
+      `| 接發球搶攻段 (2、4板) | ${m.phases.receive.count} | ${m.phases.receive.useRate}% | ${m.phases.receive.decided ? m.phases.receive.winRate + '%' : '--'} | ≥ 50% |`,
+      `| 相持段 (5板及以上) | ${m.phases.rally.count} | ${m.phases.rally.useRate}% | ${m.phases.rally.decided ? m.phases.rally.winRate + '%' : '--'} | ≥ 50% |`,
+      ``,
+      `## 實戰關鍵回合紀錄（已自動排除重播）`,
+      ...state.rallies.map((r) => {
+        const effOut = getEffectiveOutcome(r);
+        const res = effOut === 'win' ? '得分' : effOut === 'loss' ? '失分' : '未標記';
+        return `- [${formatTime(r.start)}] 回合 #${r.id}｜${r.scoreLabel || '未讀分'}｜${PHASE_META[getEffectivePhase(r)].label}｜${r.strokes}板 (${r.peakSpeed} km/h)｜${r.zone}｜${r.skill}｜**${res}** — ${r.note || ''}`;
+      }),
+      ...(state.replays.length ? [
+        ``,
+        `## AI 自動排除之慢動作重播清單`,
+        ...state.replays.map((rp) => `- [${formatTime(rp.start)}–${formatTime(rp.end)}] 重播 #${rp.id}（重播信心 ${Math.round(rp.replay_probability * 100)}%）｜${rp.camera_angle}｜依據：${(rp.reasons || []).join('、')}`)
+      ] : [])
+    ];
+    el.reportTextarea.value = lines.join('\n');
+  }
+
+  // ==========================================
+  // 13. WTT MATCH CATALOG & LIVE SEARCH MODAL
+  // ==========================================
+  async function loadWttCatalog() {
+    try {
+      const resp = await fetch('/api/wtt/catalog');
+      const data = await resp.json();
+      state.wttCatalog = data.matches || [];
+      renderQuickWttChips();
+      renderWttModalGrid(state.wttCatalog);
+    } catch (_) {}
+  }
+
+  function renderQuickWttChips() {
+    const featured = state.wttCatalog.slice(0, 6);
+    el.quickWttChips.innerHTML = featured.map((m) => `
+      <button type="button" class="btn-quick-wtt shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/90 hover:border-cyan-500/50 transition cursor-pointer" data-id="${m.id}">
+        ${m.taiwan_player ? '<span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>' : '<span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span>'}
+        <span>${escapeHtml(m.player_a_zh)} vs ${escapeHtml(m.player_b_zh)}</span>
+        <span class="text-[10px] text-slate-500">${escapeHtml(m.round)}</span>
+      </button>
+    `).join('') + `
+      <button type="button" id="btn-more-wtt-inline" class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 transition cursor-pointer">
+        + 全部 ${state.wttCatalog.length} 場 WTT 賽事與搜尋
+      </button>
+    `;
+    const moreBtn = $('btn-more-wtt-inline');
+    if (moreBtn) moreBtn.addEventListener('click', openWttModal);
+  }
+
+  function renderWttModalGrid(matches) {
+    if (!matches.length) {
+      el.wttMatchGrid.innerHTML = '<div class="col-span-full py-12 text-center text-sm text-slate-400">找不到符合條件的 WTT 賽事，請嘗試上方「即時搜尋 YouTube WTT」</div>';
+      return;
+    }
+    el.wttMatchGrid.innerHTML = matches.map((m) => `
+      <div class="match-card studio-subcard rounded-xl overflow-hidden flex flex-col cursor-pointer btn-select-wtt-card" data-id="${m.id}">
+        <div class="relative aspect-video bg-slate-950 overflow-hidden">
+          <img src="${m.thumbnail}" alt="${escapeHtml(m.title)}" loading="lazy" class="w-full h-full object-cover" />
+          <div class="absolute top-2 left-2 flex items-center gap-1">
+            <span class="px-1.5 py-0.5 rounded bg-slate-950/85 text-[10px] font-bold text-cyan-300 border border-cyan-500/30">${escapeHtml(m.category)} · ${escapeHtml(m.round)}</span>
+            ${m.taiwan_player ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/90 text-[10px] font-bold text-slate-950">台灣選手</span>' : ''}
+          </div>
+          ${m.duration ? `<span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white">${formatDurShort(m.duration)}</span>` : ''}
+        </div>
+        <div class="p-3 flex-1 flex flex-col justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold text-white leading-snug line-clamp-2">${escapeHtml(m.title_zh || m.title)}</div>
+            <div class="text-[11px] text-slate-400 mt-1 truncate">${escapeHtml(m.tournament)} · ${escapeHtml(m.channel)}</div>
+          </div>
+          <div class="flex items-center justify-between gap-1 pt-1">
+            <div class="flex items-center gap-1 flex-wrap">
+              ${(m.tags || []).slice(0, 2).map((tg) => `<span class="px-1.5 py-0.5 rounded bg-slate-900 text-[10px] text-slate-400 border border-slate-800">${escapeHtml(tg)}</span>`).join('')}
+            </div>
+            <span class="text-[11px] font-semibold text-cyan-400 shrink-0">載入分析 →</span>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function applyWttFilter(filterKey) {
+    state.activeWttFilter = filterKey;
+    document.querySelectorAll('.wtt-filter-btn').forEach((b) => {
+      const act = b.dataset.filter === filterKey;
+      b.className = act
+        ? 'wtt-filter-btn px-2.5 py-1 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold cursor-pointer'
+        : 'wtt-filter-btn px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-700 hover:border-slate-500 cursor-pointer';
+    });
+    const list = state.wttCatalog.filter((m) => {
+      if (filterKey === 'taiwan') return m.taiwan_player;
+      if (filterKey === 'MS' || filterKey === 'WS') return m.category === filterKey;
+      if (filterKey === 'full' || filterKey === 'highlights') return m.format === filterKey;
+      return true;
+    });
+    renderWttModalGrid(list);
+  }
+
+  async function runWttLiveSearch() {
+    const q = el.wttSearchInput.value.trim();
+    if (!q) { applyWttFilter('all'); return; }
+    el.wttMatchGrid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-cyan-300">正在即時搜尋 YouTube WTT 官方比賽影片...</div>';
+    try {
+      const resp = await fetch(`/api/wtt/search?q=${encodeURIComponent(q)}&limit=12`);
+      const data = await resp.json();
+      renderWttModalGrid(data.matches || []);
+    } catch (err) {
+      el.wttMatchGrid.innerHTML = `<div class="col-span-full py-12 text-center text-xs text-rose-400">搜尋失敗：${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function openWttModal() {
+    el.wttModal.classList.remove('hidden');
+    lucide.createIcons();
+  }
+  function closeWttModal() {
+    el.wttModal.classList.add('hidden');
+  }
+
+  // ==========================================
+  // 14. EXPORT HELPERS
+  // ==========================================
+  function downloadFile(filename, content, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  }
+
+  function exportCSV() {
+    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '板數', '最高球速(km/h)', '三段分類', '落點', '技術', '得失分', '鏡頭視角', '備註'];
+    const rows = state.rallies.map((r) => [
+      r.id, r.start, r.end, `"${r.scoreLabel || ''}"`, r.server === 'A' ? state.players.A : state.players.B,
+      r.strokes, r.peakSpeed, PHASE_META[getEffectivePhase(r)].label, r.zone, r.skill,
+      getEffectiveOutcome(r) === 'win' ? '得分' : getEffectiveOutcome(r) === 'loss' ? '失分' : '未標記',
+      `"${r.cameraAngle || '主轉播機位'}"`,
+      `"${(r.note || '').replace(/"/g, '""')}"`
+    ]);
+    const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    downloadFile('spinlab_pro_v2_analysis.csv', csv, 'text/csv;charset=utf-8;');
+    showToast('已下載 CSV 數據表（含 OCR 比數與鏡頭分類）', 'success');
+  }
+
+  function exportMarkdown() {
+    downloadFile('spinlab_pro_v2_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
+    showToast('已下載 Markdown 賽後檢討報告', 'success');
+  }
+
+  function switchTab(tabName) {
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tabName}`));
+    if (tabName === 'heatmap') {
+      renderHeatmap();
+      if (state.charts.energy) state.charts.energy.resize();
+      if (state.charts.strokes) state.charts.strokes.resize();
+    } else if (tabName === 'three-phase' && state.charts.threePhase) {
+      state.charts.threePhase.resize();
+    } else if (tabName === 'ai-audit' && state.charts.momentum) {
+      state.charts.momentum.resize();
+    }
+  }
+
+  // ==========================================
+  // 15. EVENT BINDING
+  // ==========================================
+  function bindEvents() {
+    el.btnOpenWtt.addEventListener('click', openWttModal);
+    el.btnCloseWttModal.addEventListener('click', closeWttModal);
+    el.wttModal.addEventListener('click', (e) => { if (e.target === el.wttModal) closeWttModal(); });
+
+    el.btnLoadWttDemo.addEventListener('click', () => loadWttBroadcastDemo(false));
+    el.btnLoadV1Demo.addEventListener('click', loadV1DemoMode);
+
+    el.btnDownloadYtHd.addEventListener('click', () => {
+      const val = el.ytUrlInput.value.trim();
+      if (!val) { openWttModal(); return; }
+      downloadAndAnalyzeYouTubeMatch(val, false);
+    });
+    el.btnLoadYt.addEventListener('click', () => {
+      const val = el.ytUrlInput.value.trim();
+      if (!val) { openWttModal(); return; }
+      loadYouTubeMatch(val, false);
+    });
+    el.ytUrlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') el.btnDownloadYtHd.click();
+    });
+
+    el.quickWttChips.addEventListener('click', (e) => {
+      const btn = e.target.closest('.btn-quick-wtt');
+      if (btn) loadYouTubeMatch(btn.dataset.id, false);
+    });
+
+    el.wttMatchGrid.addEventListener('click', (e) => {
+      const card = e.target.closest('.btn-select-wtt-card');
+      if (card) loadYouTubeMatch(card.dataset.id, false);
+    });
+    document.querySelectorAll('.wtt-filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => applyWttFilter(btn.dataset.filter));
+    });
+    el.btnWttLiveSearch.addEventListener('click', runWttLiveSearch);
+    el.wttSearchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runWttLiveSearch(); });
+
+    // Perspective switcher
+    el.btnPerspA.addEventListener('click', () => { state.perspective = 'A'; updatePerspectiveUI(); renderAllAnalytics(); });
+    el.btnPerspB.addEventListener('click', () => { state.perspective = 'B'; updatePerspectiveUI(); renderAllAnalytics(); });
+
+    // YouTube HD Live-Capture Scan
+    el.btnHdLiveScan.addEventListener('click', startHdLiveScan);
+    el.btnFinishLiveScan.addEventListener('click', finishHdLiveScan);
+    el.btnCancelLiveScan.addEventListener('click', () => stopHdLiveScan(true));
+
+    // Upload & Drag-Drop
+    el.btnUpload.addEventListener('click', () => el.videoInput.click());
+    el.videoInput.addEventListener('change', (e) => {
+      if (e.target.files?.[0]) handleLocalVideoFile(e.target.files[0]);
+      e.target.value = '';
+    });
+    ['dragenter', 'dragover'].forEach((evt) => el.dropzone.addEventListener(evt, (e) => { e.preventDefault(); el.dropzone.classList.add('drop-active'); }));
+    ['dragleave', 'drop'].forEach((evt) => el.dropzone.addEventListener(evt, (e) => { e.preventDefault(); el.dropzone.classList.remove('drop-active'); }));
+    el.dropzone.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.[0]) handleLocalVideoFile(e.dataTransfer.files[0]); });
+
+    el.btnAnalyze.addEventListener('click', runAnalysis);
+    el.btnCancelAnalysis.addEventListener('click', () => { state.cancelAnalysis = true; state.activeJobId = null; setProgressUI(false); el.btnAnalyze.disabled = false; });
+    el.btnExportQuick.addEventListener('click', () => { switchTab('report'); exportMarkdown(); });
+
+    // Playback Controls
+    el.btnPlayPause.addEventListener('click', () => state.isPlaying ? stopPlayback() : startPlayback());
+    el.btnStepBack.addEventListener('click', () => { stopPlayback(); jumpToTime(state.currentTime - 1 / 24); });
+    el.btnStepFwd.addEventListener('click', () => { stopPlayback(); jumpToTime(state.currentTime + 1 / 24); });
+    el.btnSkipBack.addEventListener('click', () => jumpToTime(state.currentTime - 3));
+    el.btnSkipFwd.addEventListener('click', () => jumpToTime(state.currentTime + 3));
+
+    el.btnSkipReplaysToggle.addEventListener('click', () => {
+      state.skipReplaysOnPlay = !state.skipReplaysOnPlay;
+      el.skipReplaysLabel.textContent = `自動跳過重播：${state.skipReplaysOnPlay ? '開' : '關'}`;
+      el.btnSkipReplaysToggle.className = state.skipReplaysOnPlay
+        ? 'inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/35 text-[11px] font-medium transition cursor-pointer'
+        : 'inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-slate-800 text-slate-400 border border-slate-700 text-[11px] font-medium transition cursor-pointer';
+    });
+
+    document.querySelectorAll('.speed-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spd = parseFloat(btn.dataset.speed);
+        state.playbackRate = spd;
+        if (state.mode === 'wtt-demo' || state.mode === 'video') el.video.playbackRate = spd;
+        if (state.mode === 'youtube' && state.ytPlayer?.setPlaybackRate) state.ytPlayer.setPlaybackRate(spd);
+        document.querySelectorAll('.speed-btn').forEach((b) => { b.className = 'speed-btn px-2 py-1 rounded-md text-slate-400 hover:text-white transition cursor-pointer'; });
+        btn.className = 'speed-btn px-2 py-1 rounded-md bg-slate-800 text-cyan-300 font-semibold transition cursor-pointer';
+      });
+    });
+
+    const handleScrub = (trackEl) => (e) => {
+      const rect = trackEl.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      jumpToTime(ratio * state.duration);
+    };
+    el.timelineTrack.addEventListener('click', handleScrub(el.timelineTrack));
+    el.replayTrack.addEventListener('click', handleScrub(el.replayTrack));
+
+    // Manual Rally Tag
+    el.btnQuickTag.addEventListener('click', () => {
+      const t = +state.currentTime.toFixed(1);
+      const nextId = state.rallies.length ? Math.max(...state.rallies.map((r) => r.id)) + 1 : 1;
+      state.rallies.push({
+        id: nextId, start: t, end: +Math.min(state.duration, t + 2.5).toFixed(1),
+        strokes: 3, peakSpeed: 68, avgSpeed: 54, phase: 'serve', zone: '正手長',
+        skill: '正手拉弧圈', outcome: 'win', winner: state.perspective, server: state.perspective,
+        scoreLabel: '手動標記', cameraAngle: '主轉播機位', liveConfidence: 1.0,
+        aiReasons: ['使用者手動標記'], note: '手動標記關鍵回合'
+      });
+      state.rallies.sort((a, b) => a.start - b.start);
+      renderAllAnalytics();
+      showToast(`已在 ${formatTime(t)} 新增回合 #${nextId}`, 'success');
+    });
+
+    // Dual ROI Calibration (Table & Scoreboard)
+    const startCalib = (target) => {
+      state.editTarget = target;
+      el.roiEditText.textContent = target === 'scoreboard'
+        ? '在畫面上拖曳框選「轉播計分板區域」，讓 RapidOCR 精準讀取選手與比數'
+        : '在畫面上拖曳框選「球桌範圍」，完成後點擊結束校正';
+      el.roiEditBanner.classList.remove('hidden');
+      el.overlayCanvas.classList.remove('pointer-events-none');
+      el.overlayCanvas.classList.add('cursor-crosshair');
+      renderCurrentFrame();
+    };
+    el.btnCalibrateRoi.addEventListener('click', () => startCalib('table'));
+    el.btnCalibrateSb.addEventListener('click', () => startCalib('scoreboard'));
+    el.btnRoiDone.addEventListener('click', () => {
+      const doneTarget = state.editTarget;
+      state.editTarget = null;
+      el.roiEditBanner.classList.add('hidden');
+      el.overlayCanvas.classList.add('pointer-events-none');
+      el.overlayCanvas.classList.remove('cursor-crosshair');
+      renderCurrentFrame();
+      showToast(doneTarget === 'scoreboard' ? '計分板 OCR 框已更新，點擊「執行 AI 分析」套用' : '球桌校正區域已更新', 'success');
+    });
+
+    el.overlayCanvas.addEventListener('pointerdown', (e) => {
+      if (!state.editTarget) return;
+      const rect = el.overlayCanvas.getBoundingClientRect();
+      state.roiDragStart = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
+    });
+    el.overlayCanvas.addEventListener('pointermove', (e) => {
+      if (!state.editTarget || !state.roiDragStart) return;
+      const rect = el.overlayCanvas.getBoundingClientRect();
+      const cx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const cy = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const box = {
+        x: Math.min(state.roiDragStart.x, cx),
+        y: Math.min(state.roiDragStart.y, cy),
+        w: Math.max(0.08, Math.abs(cx - state.roiDragStart.x)),
+        h: Math.max(0.05, Math.abs(cy - state.roiDragStart.y))
+      };
+      if (state.editTarget === 'scoreboard') state.scoreboardRoi = box;
+      else state.roi = box;
+      renderCurrentFrame();
+    });
+    window.addEventListener('pointerup', () => { state.roiDragStart = null; });
+
+    // Settings Controls
+    el.selectEngine.addEventListener('change', () => { state.settings.engine = el.selectEngine.value; });
+    el.selectStyle.addEventListener('change', () => { state.settings.style = el.selectStyle.value; generateReportText(computeMetrics()); });
+    el.selectBallColor.addEventListener('change', () => { state.settings.ballColor = el.selectBallColor.value; });
+    el.inputSensitivity.addEventListener('input', () => { state.settings.sensitivity = Number(el.inputSensitivity.value); el.valSensitivity.textContent = `${state.settings.sensitivity}%`; });
+    el.inputFps.addEventListener('input', () => { state.settings.fps = Number(el.inputFps.value); el.valFps.textContent = `${state.settings.fps} fps`; });
+    el.toggleTrajectory.addEventListener('change', () => { state.settings.showTrajectory = el.toggleTrajectory.checked; renderCurrentFrame(); });
+    el.toggleGrid.addEventListener('change', () => { state.settings.showGrid = el.toggleGrid.checked; renderCurrentFrame(); });
+    el.toggleSbBox.addEventListener('change', () => { state.settings.showScoreboardBox = el.toggleSbBox.checked; renderCurrentFrame(); });
+    el.toggleLabels.addEventListener('change', () => { state.settings.showLabels = el.toggleLabels.checked; renderCurrentFrame(); });
+
+    // Tabs & Filters
+    document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+    el.heatmapFilter.addEventListener('change', renderHeatmap);
+    el.filterPhase.addEventListener('change', renderRallyTable);
+    el.filterOutcome.addEventListener('change', renderRallyTable);
+
+    // AI Audit Override & Jump
+    document.addEventListener('click', (e) => {
+      const jt = e.target.closest('.btn-jump-time');
+      if (jt) { jumpToTime(parseFloat(jt.dataset.time)); return; }
+
+      const ov = e.target.closest('.btn-override-audit');
+      if (ov) {
+        const kind = ov.dataset.kind;
+        const id = Number(ov.dataset.id);
+        if (kind === 'replay') {
+          const rp = state.replays.find((x) => x.id === id);
+          if (rp) {
+            state.replays = state.replays.filter((x) => x.id !== id);
+            const nextId = state.rallies.length ? Math.max(...state.rallies.map((r) => r.id)) + 1 : 1;
+            state.rallies.push({
+              id: nextId, start: rp.start, end: rp.end, strokes: 4, peakSpeed: 70, avgSpeed: 56,
+              phase: 'rally', zone: '正手長', skill: '正手拉弧圈', outcome: 'unknown', winner: 'unknown',
+              server: 'A', scoreLabel: '人工覆寫為實戰', cameraAngle: rp.camera_angle, liveConfidence: 1.0,
+              aiReasons: ['使用者人工覆寫為實戰回合'], note: '從重播清單手動轉回實戰'
+            });
+            state.rallies.sort((a, b) => a.start - b.start);
+            renderAllAnalytics();
+            showToast(`已將原重播 #${id} 轉為實戰回合`, 'success');
+          }
+        } else {
+          const r = state.rallies.find((x) => x.id === id);
+          if (r) {
+            state.rallies = state.rallies.filter((x) => x.id !== id);
+            const nextId = state.replays.length ? Math.max(...state.replays.map((x) => x.id)) + 1 : 1;
+            state.replays.push({
+              id: nextId, start: r.start, end: r.end, duration: +(r.end - r.start).toFixed(1),
+              classification: 'replay', confidence: 1.0, replay_probability: 1.0,
+              camera_angle: r.cameraAngle || '人工標記重播', reasons: ['使用者手動標記為重播並排除統計'], excluded: true
+            });
+            state.replays.sort((a, b) => a.start - b.start);
+            renderAllAnalytics();
+            showToast(`已將回合 #${id} 移至重播清單並排除統計`, 'info');
+          }
+        }
+      }
+    });
+
+    // Rally Table Delegated Events
+    el.rallyTableBody.addEventListener('click', (e) => {
+      const jumpBtn = e.target.closest('.btn-jump-rally');
+      if (jumpBtn) { jumpToTime(parseFloat(jumpBtn.dataset.time)); return; }
+      const outBtn = e.target.closest('.btn-outcome');
+      if (outBtn) {
+        const r = state.rallies.find((x) => x.id === Number(outBtn.dataset.id));
+        if (r) {
+          r.manualOutcome = true;
+          r.outcome = r.outcome === outBtn.dataset.val ? 'unknown' : outBtn.dataset.val;
+          renderAllAnalytics();
+        }
+        return;
+      }
+      const delBtn = e.target.closest('.btn-delete-rally');
+      if (delBtn) {
+        const id = Number(delBtn.dataset.id);
+        state.rallies = state.rallies.filter((x) => x.id !== id);
+        renderAllAnalytics();
+        showToast(`已刪除回合 #${id}`, 'info');
+      }
+    });
+    el.rallyTableBody.addEventListener('change', (e) => {
+      const r = state.rallies.find((x) => x.id === Number(e.target.dataset.id));
+      if (!r) return;
+      if (e.target.classList.contains('rally-phase-sel')) { r.phase = e.target.value; r.manualPhase = true; }
+      else if (e.target.classList.contains('rally-zone-sel')) r.zone = e.target.value;
+      else if (e.target.classList.contains('rally-skill-sel')) r.skill = e.target.value;
+      else if (e.target.classList.contains('rally-note-input')) r.note = e.target.value;
+      renderAllAnalytics();
+    });
+
+    // Report Exports
+    el.btnRegenerateReport.addEventListener('click', () => { generateReportText(computeMetrics()); showToast('已重新生成最新檢討報告', 'success'); });
+    el.btnCopyReport.addEventListener('click', () => {
+      navigator.clipboard?.writeText(el.reportTextarea.value)
+        .then(() => showToast('已複製檢討筆記到剪貼簿', 'success'))
+        .catch(() => showToast('複製失敗，請手動選取文字', 'warn'));
+    });
+    el.btnDownloadMd.addEventListener('click', exportMarkdown);
+    el.btnDownloadCsv.addEventListener('click', exportCSV);
+
+    // Keyboard Shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+      if (e.code === 'Space') { e.preventDefault(); state.isPlaying ? stopPlayback() : startPlayback(); }
+      else if (e.code === 'ArrowLeft') { e.preventDefault(); stopPlayback(); jumpToTime(state.currentTime - 1 / 24); }
+      else if (e.code === 'ArrowRight') { e.preventDefault(); stopPlayback(); jumpToTime(state.currentTime + 1 / 24); }
+      else if (e.code === 'Escape') closeWttModal();
+    });
+    window.addEventListener('resize', () => { syncStageCanvasSizes(); renderCurrentFrame(); });
+  }
+
+  // ==========================================
+  // 16. INIT
+  // ==========================================
+  window.addEventListener('DOMContentLoaded', async () => {
+    lucide.createIcons();
+    bindEvents();
+    await loadWttCatalog();
+    await loadWttBroadcastDemo(false);
+  });
+})();

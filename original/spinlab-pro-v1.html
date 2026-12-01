@@ -1,0 +1,2205 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SpinLab Pro — 桌球影片自動分析系統</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', 'system-ui', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      background-color: #090e1a;
+      color: #e2e8f0;
+      overflow-x: hidden;
+    }
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+    .glass-card {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(51, 65, 85, 0.7);
+      backdrop-filter: blur(8px);
+    }
+    .drop-active {
+      border-color: #06b6d4 !important;
+      background: rgba(6, 182, 212, 0.12) !important;
+    }
+    input[type="range"] {
+      accent-color: #06b6d4;
+    }
+    .tab-btn.active {
+      background: rgba(6, 182, 212, 0.16);
+      color: #22d3ee;
+      border-color: rgba(34, 211, 238, 0.45);
+    }
+  </style>
+</head>
+<body class="min-h-screen font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- Toast Notification -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Top Navigation Bar -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
+    <div class="max-w-[1440px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-cyan-500/20 shrink-0">
+          <i data-lucide="activity" class="w-4 h-4 text-slate-950 stroke-[2.5]"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro</h1>
+            <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+              <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span>
+              示範賽事模式
+            </span>
+          </div>
+          <p class="text-[11px] text-slate-400 truncate">桌球影片視覺追蹤與三段式技術自動分析</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <input id="video-upload-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/*" class="hidden" />
+        <button id="btn-upload" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer">
+          <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+          <span>上傳影片</span>
+        </button>
+        <button id="btn-load-demo" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer">
+          <i data-lucide="play-circle" class="w-3.5 h-3.5 text-emerald-400"></i>
+          <span>示範比賽</span>
+        </button>
+        <button id="btn-analyze" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer">
+          <i data-lucide="cpu" class="w-3.5 h-3.5"></i>
+          <span id="btn-analyze-label">開始自動分析</span>
+        </button>
+        <button id="btn-export-quick" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer" title="匯出分析報告">
+          <i data-lucide="download" class="w-3.5 h-3.5 text-amber-400"></i>
+          <span class="hidden md:inline">匯出報告</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Analysis Progress Banner (Hidden unless analyzing) -->
+  <div id="analysis-progress-bar" class="hidden border-b border-cyan-500/30 bg-slate-900/95">
+    <div class="max-w-[1440px] mx-auto px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
+        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200">正在進行逐格視覺追蹤與動態能量運算...</span>
+      </div>
+      <div class="flex items-center gap-3 w-full sm:w-72">
+        <div class="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
+          <div id="analysis-progress-fill" class="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-150" style="width: 0%"></div>
+        </div>
+        <span id="analysis-progress-pct" class="text-xs font-mono text-cyan-300 w-10 text-right">0%</span>
+        <button id="btn-cancel-analysis" type="button" class="text-[11px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/30">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="max-w-[1440px] mx-auto px-3 sm:px-5 py-4 space-y-4">
+
+    <!-- Top Section: Video Studio + Analysis Settings -->
+    <section class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+
+      <!-- Left: Video Player & Computer Vision Overlay (7 cols on xl) -->
+      <div class="xl:col-span-7 flex flex-col gap-3">
+        <div id="video-dropzone" class="glass-card rounded-xl overflow-hidden border border-slate-700/80 transition">
+          <!-- Stage Container (16:9 aspect ratio) -->
+          <div id="stage-container" class="relative w-full aspect-video bg-slate-950 select-none overflow-hidden">
+            <!-- Real HTML5 Video (shown in uploaded mode) -->
+            <video id="main-video" class="hidden w-full h-full object-contain bg-black" playsinline muted crossorigin="anonymous"></video>
+            <!-- Demo Synthetic Court Canvas (shown in demo mode) -->
+            <canvas id="demo-canvas" class="w-full h-full block"></canvas>
+            <!-- Computer Vision Overlay Canvas (always on top) -->
+            <canvas id="overlay-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+
+            <!-- Top-Left Live Telemetry HUD -->
+            <div class="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 pointer-events-none">
+              <div class="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-700/80 backdrop-blur text-[11px] font-mono text-slate-200 flex items-center gap-1.5">
+                <span class="text-slate-400">球速</span>
+                <span id="hud-speed" class="text-cyan-300 font-bold">0 km/h</span>
+              </div>
+              <div class="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-700/80 backdrop-blur text-[11px] font-mono text-slate-200 flex items-center gap-1.5">
+                <span class="text-slate-400">回合板數</span>
+                <span id="hud-strokes" class="text-emerald-300 font-bold">0 板</span>
+              </div>
+              <div id="hud-phase-pill" class="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-700/80 backdrop-blur text-[11px] font-medium text-amber-300">
+                待命
+              </div>
+            </div>
+
+            <!-- Top-Right Drag Hint -->
+            <div id="upload-hint-pill" class="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-md bg-slate-950/75 border border-slate-700/70 text-[11px] text-slate-300 pointer-events-none hidden sm:flex items-center gap-1.5">
+              <i data-lucide="film" class="w-3 h-3 text-cyan-400"></i>
+              <span id="video-filename-label">示範比賽：右手橫拍對拉實戰 (48s)</span>
+            </div>
+
+            <!-- ROI Calibration Helper Notice -->
+            <div id="roi-edit-banner" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-amber-500/90 text-slate-950 text-xs font-bold shadow-lg flex items-center gap-2">
+              <i data-lucide="crosshair" class="w-3.5 h-3.5"></i>
+              <span>在畫面上拖曳框選「球桌範圍」，完成後點擊結束校正</span>
+              <button id="btn-roi-done" type="button" class="ml-1 px-2 py-0.5 rounded-full bg-slate-950 text-amber-300 text-[11px] pointer-events-auto">完成</button>
+            </div>
+          </div>
+
+          <!-- Interactive Timeline Scrubber with Rally Markers -->
+          <div class="px-3 pt-2.5 pb-1 bg-slate-900/90 border-t border-slate-800">
+            <div class="flex items-center justify-between text-[11px] font-mono text-slate-400 mb-1">
+              <span id="time-current">00:00.0</span>
+              <span id="timeline-rally-info" class="text-slate-300 font-sans truncate max-w-[60%] text-center">點擊時間軸色塊可直接跳轉至對應回合</span>
+              <span id="time-duration">00:48.0</span>
+            </div>
+            <!-- Scrubber Track -->
+            <div id="timeline-track" class="relative h-7 bg-slate-950 rounded-lg border border-slate-800 cursor-pointer overflow-hidden">
+              <!-- Rally markers rendered here -->
+              <div id="timeline-markers" class="absolute inset-0"></div>
+              <!-- Playhead -->
+              <div id="timeline-playhead" class="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_#fff] pointer-events-none" style="left: 0%"></div>
+            </div>
+          </div>
+
+          <!-- Playback & Frame Control Bar -->
+          <div class="px-3 py-2.5 bg-slate-900/95 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <button id="btn-play-pause" type="button" class="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition cursor-pointer" title="播放 / 暫停 (空白鍵)">
+                <i id="icon-play-pause" data-lucide="play" class="w-4 h-4 fill-current"></i>
+              </button>
+              <button id="btn-step-back" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition cursor-pointer" title="上一格 (←)">-1格</button>
+              <button id="btn-step-fwd" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition cursor-pointer" title="下一格 (→)">+1格</button>
+              <button id="btn-skip-back" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono border border-slate-700 transition cursor-pointer" title="倒退 3 秒">-3s</button>
+              <button id="btn-skip-fwd" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono border border-slate-700 transition cursor-pointer" title="快轉 3 秒">+3s</button>
+            </div>
+
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <!-- Speed Selector -->
+              <div class="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-800 text-[11px] font-mono">
+                <button type="button" class="speed-btn px-2 py-1 rounded-md text-slate-400 hover:text-white transition" data-speed="0.25">0.25x</button>
+                <button type="button" class="speed-btn px-2 py-1 rounded-md text-slate-400 hover:text-white transition" data-speed="0.5">0.5x</button>
+                <button type="button" class="speed-btn px-2 py-1 rounded-md bg-slate-800 text-cyan-300 font-semibold transition" data-speed="1">1x</button>
+                <button type="button" class="speed-btn px-2 py-1 rounded-md text-slate-400 hover:text-white transition" data-speed="1.5">1.5x</button>
+              </div>
+              <button id="btn-quick-tag" type="button" class="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-xs font-medium transition cursor-pointer" title="在目前時間點新增手動回合標記">
+                <i data-lucide="bookmark-plus" class="w-3.5 h-3.5"></i>
+                <span>標記回合</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: CV Controls & KPI Summary (5 cols on xl) -->
+      <div class="xl:col-span-5 flex flex-col gap-3">
+
+        <!-- KPI 4-Card Grid -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="glass-card rounded-xl p-3">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span>偵測回合 / 平均板數</span>
+              <i data-lucide="repeat" class="w-3.5 h-3.5 text-cyan-400"></i>
+            </div>
+            <div class="flex items-baseline gap-1.5">
+              <span id="kpi-rallies" class="text-xl font-bold text-white font-mono">0</span>
+              <span class="text-xs text-slate-400">回合</span>
+              <span class="text-slate-600">·</span>
+              <span id="kpi-avg-strokes" class="text-sm font-semibold text-cyan-300 font-mono">0.0</span>
+              <span class="text-[11px] text-slate-400">板</span>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-3">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span>估算最高 / 平均球速</span>
+              <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-400"></i>
+            </div>
+            <div class="flex items-baseline gap-1.5">
+              <span id="kpi-peak-speed" class="text-xl font-bold text-white font-mono">0</span>
+              <span class="text-[11px] text-slate-400">km/h</span>
+              <span class="text-slate-600">/</span>
+              <span id="kpi-avg-speed" class="text-sm font-semibold text-amber-300 font-mono">0</span>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-3">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span>綜合得分率 (已標記)</span>
+              <i data-lucide="trophy" class="w-3.5 h-3.5 text-emerald-400"></i>
+            </div>
+            <div class="flex items-baseline gap-2">
+              <span id="kpi-win-rate" class="text-xl font-bold text-emerald-400 font-mono">0%</span>
+              <span id="kpi-win-loss" class="text-xs text-slate-400 font-mono">0勝 0負</span>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-xl p-3">
+            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span>平均擊球節奏</span>
+              <i data-lucide="gauge" class="w-3.5 h-3.5 text-violet-400"></i>
+            </div>
+            <div class="flex items-baseline gap-1.5">
+              <span id="kpi-tempo" class="text-xl font-bold text-white font-mono">0.0</span>
+              <span class="text-xs text-slate-400">板/秒</span>
+              <span id="kpi-tempo-badge" class="ml-auto px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-500/20 text-violet-300">節奏穩定</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Visual Tracking & Analysis Config Panel -->
+        <div class="glass-card rounded-xl p-3.5 space-y-3 flex-1">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+              <i data-lucide="sliders" class="w-3.5 h-3.5 text-cyan-400"></i>
+              <span>視覺偵測與球員設定</span>
+            </h2>
+            <button id="btn-calibrate-roi" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition cursor-pointer">
+              <i data-lucide="crop" class="w-3 h-3"></i>
+              <span>校正球桌區域</span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label for="select-style" class="block text-[11px] text-slate-400 mb-1">球員打法設定</label>
+              <select id="select-style" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+                <option value="rhs-inverted">右手橫拍兩面反膠</option>
+                <option value="lhs-inverted">左手橫拍兩面反膠</option>
+                <option value="rhs-pips">右手橫拍顆粒打法</option>
+                <option value="penhold">直拍單面 / 橫打</option>
+              </select>
+            </div>
+            <div>
+              <label for="select-ball-color" class="block text-[11px] text-slate-400 mb-1">球色偵測模式</label>
+              <select id="select-ball-color" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+                <option value="auto">自動偵測 (白/橘球)</option>
+                <option value="white">40+ 白色比賽球</option>
+                <option value="orange">橘色訓練球</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Sensitivity & Sampling Rate -->
+          <div class="grid grid-cols-2 gap-3 pt-0.5">
+            <div>
+              <div class="flex items-center justify-between text-[11px] mb-1">
+                <span class="text-slate-400">擊球偵測靈敏度</span>
+                <span id="val-sensitivity" class="font-mono text-cyan-300">65%</span>
+              </div>
+              <input id="input-sensitivity" type="range" min="25" max="95" value="65" class="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer" />
+            </div>
+            <div>
+              <div class="flex items-center justify-between text-[11px] mb-1">
+                <span class="text-slate-400">分析採樣率</span>
+                <span id="val-fps" class="font-mono text-emerald-300">10 fps</span>
+              </div>
+              <input id="input-fps" type="range" min="5" max="20" step="5" value="10" class="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer" />
+            </div>
+          </div>
+
+          <!-- Overlay Toggles -->
+          <div class="pt-1 border-t border-slate-800/80">
+            <span class="block text-[11px] text-slate-400 mb-2">即時視覺化圖層疊加</span>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-trajectory" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-slate-200">球路軌跡追蹤</span>
+              </label>
+              <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-grid" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-slate-200">球桌九宮格區域</span>
+              </label>
+              <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-motion" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-slate-200">揮拍動態能量圈</span>
+              </label>
+              <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-labels" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-slate-200">落點與速度標籤</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Section: Multi-Tab Analytics Dashboard -->
+    <section class="glass-card rounded-xl overflow-hidden">
+      <!-- Tab Navigation -->
+      <div class="px-3 sm:px-4 pt-3 pb-2 border-b border-slate-800 flex items-center justify-between flex-wrap gap-2">
+        <div class="flex items-center gap-1.5 flex-wrap" role="tablist">
+          <button type="button" class="tab-btn active inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-transparent transition cursor-pointer" data-tab="three-phase">
+            <i data-lucide="bar-chart-3" class="w-3.5 h-3.5"></i>
+            <span>三段式技術分析</span>
+          </button>
+          <button type="button" class="tab-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition cursor-pointer" data-tab="heatmap">
+            <i data-lucide="grid" class="w-3.5 h-3.5"></i>
+            <span>落點熱區與曲線</span>
+          </button>
+          <button type="button" class="tab-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition cursor-pointer" data-tab="rallies">
+            <i data-lucide="list-video" class="w-3.5 h-3.5"></i>
+            <span>回合清單與微調</span>
+            <span id="badge-rally-count" class="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-800 text-cyan-300 font-mono">0</span>
+          </button>
+          <button type="button" class="tab-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 border border-transparent transition cursor-pointer" data-tab="report">
+            <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+            <span>賽後檢討筆記</span>
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2 text-[11px] text-slate-400">
+          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-cyan-400"></span>發球搶攻段</span>
+          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>接發球搶攻段</span>
+          <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>相持段</span>
+        </div>
+      </div>
+
+      <!-- TAB 1: 三段式技術分析 -->
+      <div id="tab-three-phase" class="tab-panel p-4 space-y-4">
+        <!-- 3-Phase Cards -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <!-- Phase 1 -->
+          <div class="rounded-xl bg-slate-950/80 border border-cyan-500/30 p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <div>
+                <h3 class="text-sm font-bold text-cyan-300">發球搶攻段</h3>
+                <p class="text-[11px] text-slate-400">第 1、3 板（發球直接得分 / 第三板進攻）</p>
+              </div>
+              <span id="p1-grade" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-cyan-500/15 text-cyan-300">--</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <div class="bg-slate-900/80 rounded-lg p-2">
+                <div class="text-[11px] text-slate-400">得分率 (參考 ≥65%)</div>
+                <div id="p1-win" class="text-lg font-bold font-mono text-white">0%</div>
+              </div>
+              <div class="bg-slate-900/80 rounded-lg p-2">
+                <div class="text-[11px] text-slate-400">使用率 (參考 25-30%)</div>
+                <div id="p1-use" class="text-lg font-bold font-mono text-cyan-300">0%</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Phase 2 -->
+          <div class="rounded-xl bg-slate-950/80 border border-amber-500/30 p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <div>
+                <h3 class="text-sm font-bold text-amber-300">接發球搶攻段</h3>
+                <p class="text-[11px] text-slate-400">第 2、4 板（接發球控制 / 擰拉 / 第四板搶攻）</p>
+              </div>
+              <span id="p2-grade" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300">--</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <div class="bg-slate-900/80 rounded-lg p-2">
+                <div class="text-[11px] text-slate-400">得分率 (參考 ≥50%)</div>
+                <div id="p2-win" class="text-lg font-bold font-mono text-white">0%</div>
+              </div>
+              <div class="bg-slate-900/80 rounded-lg p-2">
+                <div class="text-[11px] text-slate-400">使用率 (參考 25-30%)</div>
+                <div id="p2-use" class="text-lg font-bold font-mono text-amber-300">0%</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Phase 3 -->
+          <div class="rounded-xl bg-slate-950/80 border border-emerald-500/30 p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <div>
+                <h3 class="text-sm font-bold text-emerald-300">相持段</h3>
+                <p class="text-[11px] text-slate-400">第 5 板及以上（對拉、相持轉換與防守反擊）</p>
+              </div>
+              <span id="p3-grade" class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-300">--</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <div class="bg-slate-900/80 rounded-lg p-2">
+                <div class="text-[11px] text-slate-400">得分率 (參考 ≥50%)</div>
+                <div id="p3-win" class="text-lg font-bold font-mono text-white">0%</div>
+              </div>
+              <div class="bg-slate-900/80 rounded-lg p-2">
+                <div class="text-[11px] text-slate-400">使用率 (參考 40-50%)</div>
+                <div id="p3-use" class="text-lg font-bold font-mono text-emerald-300">0%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chart + Dynamic AI Tactical Diagnosis -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-7 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+            <h4 class="text-xs font-bold text-slate-300 mb-2">三段得分率與使用率對照圖 (%)</h4>
+            <div class="relative h-64">
+              <canvas id="chart-three-phase"></canvas>
+            </div>
+          </div>
+          <div class="lg:col-span-5 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 flex flex-col">
+            <h4 class="text-xs font-bold text-slate-300 mb-2.5 flex items-center gap-1.5">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5 text-cyan-400"></i>
+              <span>自動戰術診斷與訓練建議</span>
+            </h4>
+            <div id="ai-diagnosis-list" class="space-y-2.5 text-xs text-slate-300 flex-1 overflow-y-auto">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: 落點熱區與動作能量曲線 -->
+      <div id="tab-heatmap" class="tab-panel hidden p-4 space-y-4">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <!-- Top-down Table Placement Heatmap -->
+          <div class="lg:col-span-5 rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 flex flex-col">
+            <div class="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+              <h4 class="text-xs font-bold text-slate-300">對方球台落點熱區分布</h4>
+              <select id="heatmap-filter" class="rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 px-2 py-1">
+                <option value="all">全部回合</option>
+                <option value="win">僅看得分落點</option>
+                <option value="loss">僅看失分落點</option>
+                <option value="serve">發球搶攻段</option>
+                <option value="receive">接發球搶攻段</option>
+                <option value="rally">相持段</option>
+              </select>
+            </div>
+            <div class="relative flex-1 flex items-center justify-center bg-slate-900/60 rounded-lg p-3 border border-slate-800/70 min-h-[260px]">
+              <canvas id="heatmap-canvas" width="320" height="250" class="max-w-full h-auto"></canvas>
+            </div>
+            <div class="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+              <span>上方：對手底線（長球）</span>
+              <span>下方：球網側（短球）</span>
+            </div>
+          </div>
+
+          <!-- Right Charts: Rally Length & Motion Energy Curve -->
+          <div class="lg:col-span-7 space-y-4">
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+              <h4 class="text-xs font-bold text-slate-300 mb-2">影片動態能量與球速時序曲線（點擊跳轉影片）</h4>
+              <div class="relative h-48">
+                <canvas id="chart-energy"></canvas>
+              </div>
+            </div>
+            <div class="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5">
+              <h4 class="text-xs font-bold text-slate-300 mb-2">回合板數分布統計</h4>
+              <div class="relative h-44">
+                <canvas id="chart-strokes"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: 回合清單與手動微調 -->
+      <div id="tab-rallies" class="tab-panel hidden p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <select id="filter-phase" class="rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5">
+              <option value="all">所有階段</option>
+              <option value="serve">發球搶攻段</option>
+              <option value="receive">接發球搶攻段</option>
+              <option value="rally">相持段</option>
+            </select>
+            <select id="filter-outcome" class="rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5">
+              <option value="all">全部結果</option>
+              <option value="win">得分</option>
+              <option value="loss">失分</option>
+              <option value="unknown">未標記</option>
+            </select>
+          </div>
+          <p class="text-[11px] text-slate-400">修改任一回合的三段、技術或得失分，所有圖表與檢討報告將即時同步更新</p>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-950 text-slate-400 uppercase text-[11px] border-b border-slate-800">
+              <tr>
+                <th class="px-3 py-2.5">#</th>
+                <th class="px-3 py-2.5">時間段</th>
+                <th class="px-3 py-2.5">板數 / 最高速</th>
+                <th class="px-3 py-2.5">三段分類</th>
+                <th class="px-3 py-2.5">主要落點</th>
+                <th class="px-3 py-2.5">關鍵技術</th>
+                <th class="px-3 py-2.5">得失分</th>
+                <th class="px-3 py-2.5">備註</th>
+                <th class="px-3 py-2.5 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="rally-table-body" class="divide-y divide-slate-800/70 bg-slate-900/40">
+              <!-- Populated dynamically -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 4: 賽後檢討筆記與匯出 -->
+      <div id="tab-report" class="tab-panel hidden p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">自動生成賽後檢討報告</h3>
+            <p class="text-xs text-slate-400">可直接編輯補充心得，並一鍵複製或下載為 Markdown / CSV 檔案保存</p>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <button id="btn-regenerate-report" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-cyan-400"></i>
+              <span>重新生成</span>
+            </button>
+            <button id="btn-copy-report" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/35 transition cursor-pointer">
+              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+              <span>複製筆記</span>
+            </button>
+            <button id="btn-download-md" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition cursor-pointer">
+              <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
+              <span>下載 .md</span>
+            </button>
+            <button id="btn-download-csv" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition cursor-pointer">
+              <i data-lucide="table" class="w-3.5 h-3.5"></i>
+              <span>下載 .csv</span>
+            </button>
+          </div>
+        </div>
+        <textarea id="report-textarea" rows="14" class="w-full rounded-xl bg-slate-950 border border-slate-800 p-4 text-xs sm:text-sm font-mono text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-500"></textarea>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Hidden Offscreen Canvas for Real Video Computer Vision Processing -->
+  <canvas id="cv-worker-canvas" class="hidden"></canvas>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ==========================================
+      // 1. APPLICATION STATE
+      // ==========================================
+      const ZONES = ['正手短', '中路短', '反手短', '正手長', '中路長', '反手長'];
+      const SKILLS = ['正手拉弧圈', '反手快撕', '擺短控制', '劈長搶攻', '反手擰拉', '發球直接/搶攻', '防守反擊', '中台對拉'];
+      const PHASE_META = {
+        serve:   { label: '發球搶攻段', color: '#22d3ee', bg: 'rgba(34,211,238,0.22)' },
+        receive: { label: '接發球搶攻段', color: '#fbbf24', bg: 'rgba(251,191,36,0.22)' },
+        rally:   { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' }
+      };
+
+      const state = {
+        mode: 'demo', // 'demo' | 'video'
+        videoUrl: null,
+        videoName: '示範比賽：右手橫拍對拉實戰 (48s)',
+        duration: 48.0,
+        currentTime: 0,
+        isPlaying: false,
+        playbackRate: 1.0,
+        isAnalyzing: false,
+        cancelAnalysis: false,
+        isEditingRoi: false,
+        roiDragStart: null,
+        // Normalized Table ROI (0..1)
+        roi: { x: 0.16, y: 0.28, w: 0.68, h: 0.54 },
+        settings: {
+          style: 'rhs-inverted',
+          ballColor: 'auto',
+          sensitivity: 65,
+          fps: 10,
+          showTrajectory: true,
+          showGrid: true,
+          showMotion: true,
+          showLabels: true
+        },
+        // Analysis outputs
+        rallies: [],
+        energySeries: [], // { t, energy, speed }
+        ballTracks: [],   // { t, x, y, speed, zone }
+        // Demo playback loop handle
+        rafId: null,
+        lastFrameTs: 0,
+        // Chart instances
+        charts: {
+          threePhase: null,
+          energy: null,
+          strokes: null
+        }
+      };
+
+      // ==========================================
+      // 2. DOM REFERENCES
+      // ==========================================
+      const el = {
+        modeBadge: document.getElementById('mode-badge'),
+        videoInput: document.getElementById('video-upload-input'),
+        btnUpload: document.getElementById('btn-upload'),
+        btnLoadDemo: document.getElementById('btn-load-demo'),
+        btnAnalyze: document.getElementById('btn-analyze'),
+        btnAnalyzeLabel: document.getElementById('btn-analyze-label'),
+        btnExportQuick: document.getElementById('btn-export-quick'),
+        progressBar: document.getElementById('analysis-progress-bar'),
+        progressText: document.getElementById('analysis-status-text'),
+        progressFill: document.getElementById('analysis-progress-fill'),
+        progressPct: document.getElementById('analysis-progress-pct'),
+        btnCancelAnalysis: document.getElementById('btn-cancel-analysis'),
+
+        dropzone: document.getElementById('video-dropzone'),
+        stage: document.getElementById('stage-container'),
+        video: document.getElementById('main-video'),
+        demoCanvas: document.getElementById('demo-canvas'),
+        overlayCanvas: document.getElementById('overlay-canvas'),
+        cvCanvas: document.getElementById('cv-worker-canvas'),
+        filenameLabel: document.getElementById('video-filename-label'),
+
+        hudSpeed: document.getElementById('hud-speed'),
+        hudStrokes: document.getElementById('hud-strokes'),
+        hudPhasePill: document.getElementById('hud-phase-pill'),
+        roiEditBanner: document.getElementById('roi-edit-banner'),
+        btnRoiDone: document.getElementById('btn-roi-done'),
+
+        timeCurrent: document.getElementById('time-current'),
+        timeDuration: document.getElementById('time-duration'),
+        timelineInfo: document.getElementById('timeline-rally-info'),
+        timelineTrack: document.getElementById('timeline-track'),
+        timelineMarkers: document.getElementById('timeline-markers'),
+        timelinePlayhead: document.getElementById('timeline-playhead'),
+
+        btnPlayPause: document.getElementById('btn-play-pause'),
+        iconPlayPause: document.getElementById('icon-play-pause'),
+        btnStepBack: document.getElementById('btn-step-back'),
+        btnStepFwd: document.getElementById('btn-step-fwd'),
+        btnSkipBack: document.getElementById('btn-skip-back'),
+        btnSkipFwd: document.getElementById('btn-skip-fwd'),
+        btnQuickTag: document.getElementById('btn-quick-tag'),
+
+        kpiRallies: document.getElementById('kpi-rallies'),
+        kpiAvgStrokes: document.getElementById('kpi-avg-strokes'),
+        kpiPeakSpeed: document.getElementById('kpi-peak-speed'),
+        kpiAvgSpeed: document.getElementById('kpi-avg-speed'),
+        kpiWinRate: document.getElementById('kpi-win-rate'),
+        kpiWinLoss: document.getElementById('kpi-win-loss'),
+        kpiTempo: document.getElementById('kpi-tempo'),
+        kpiTempoBadge: document.getElementById('kpi-tempo-badge'),
+
+        btnCalibrateRoi: document.getElementById('btn-calibrate-roi'),
+        selectStyle: document.getElementById('select-style'),
+        selectBallColor: document.getElementById('select-ball-color'),
+        inputSensitivity: document.getElementById('input-sensitivity'),
+        valSensitivity: document.getElementById('val-sensitivity'),
+        inputFps: document.getElementById('input-fps'),
+        valFps: document.getElementById('val-fps'),
+        toggleTrajectory: document.getElementById('toggle-trajectory'),
+        toggleGrid: document.getElementById('toggle-grid'),
+        toggleMotion: document.getElementById('toggle-motion'),
+        toggleLabels: document.getElementById('toggle-labels'),
+
+        badgeRallyCount: document.getElementById('badge-rally-count'),
+        p1Win: document.getElementById('p1-win'), p1Use: document.getElementById('p1-use'), p1Grade: document.getElementById('p1-grade'),
+        p2Win: document.getElementById('p2-win'), p2Use: document.getElementById('p2-use'), p2Grade: document.getElementById('p2-grade'),
+        p3Win: document.getElementById('p3-win'), p3Use: document.getElementById('p3-use'), p3Grade: document.getElementById('p3-grade'),
+        aiDiagnosisList: document.getElementById('ai-diagnosis-list'),
+
+        heatmapFilter: document.getElementById('heatmap-filter'),
+        heatmapCanvas: document.getElementById('heatmap-canvas'),
+        filterPhase: document.getElementById('filter-phase'),
+        filterOutcome: document.getElementById('filter-outcome'),
+        rallyTableBody: document.getElementById('rally-table-body'),
+
+        reportTextarea: document.getElementById('report-textarea'),
+        btnRegenerateReport: document.getElementById('btn-regenerate-report'),
+        btnCopyReport: document.getElementById('btn-copy-report'),
+        btnDownloadMd: document.getElementById('btn-download-md'),
+        btnDownloadCsv: document.getElementById('btn-download-csv'),
+        toastContainer: document.getElementById('toast-container')
+      };
+
+      // ==========================================
+      // 3. UTILITIES
+      // ==========================================
+      function showToast(msg, type = 'info') {
+        const colors = {
+          info: 'bg-slate-900 border-cyan-500/50 text-cyan-200',
+          success: 'bg-slate-900 border-emerald-500/50 text-emerald-200',
+          warn: 'bg-slate-900 border-amber-500/50 text-amber-200',
+          error: 'bg-slate-900 border-rose-500/50 text-rose-200'
+        };
+        const div = document.createElement('div');
+        div.className = `pointer-events-auto px-3.5 py-2 rounded-lg border shadow-xl text-xs font-medium transition-all duration-200 ${colors[type] || colors.info}`;
+        div.textContent = msg;
+        el.toastContainer.appendChild(div);
+        setTimeout(() => {
+          div.style.opacity = '0';
+          div.style.transform = 'translateY(6px)';
+          setTimeout(() => div.remove(), 220);
+        }, 3000);
+      }
+
+      function formatTime(sec) {
+        if (!Number.isFinite(sec) || sec < 0) sec = 0;
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        const d = Math.floor((sec % 1) * 10);
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+      }
+
+      function mapPointToZone(nx, ny) {
+        // Map normalized point inside ROI to 6 standard opponent-side table zones
+        const rx = Math.max(0, Math.min(1, (nx - state.roi.x) / Math.max(0.05, state.roi.w)));
+        const ry = Math.max(0, Math.min(1, (ny - state.roi.y) / Math.max(0.05, state.roi.h)));
+        const isLong = ry < 0.52;
+        if (rx < 0.34) return isLong ? '反手長' : '反手短';
+        if (rx < 0.67) return isLong ? '中路長' : '中路短';
+        return isLong ? '正手長' : '正手短';
+      }
+
+      function zoneToNormalizedCoord(zone) {
+        const map = {
+          '反手長': { x: 0.25, y: 0.24 },
+          '中路長': { x: 0.50, y: 0.24 },
+          '正手長': { x: 0.76, y: 0.24 },
+          '反手短': { x: 0.26, y: 0.72 },
+          '中路短': { x: 0.50, y: 0.72 },
+          '正手短': { x: 0.75, y: 0.72 }
+        };
+        return map[zone] || { x: 0.5, y: 0.5 };
+      }
+
+      // ==========================================
+      // 4. BUILT-IN DEMO MATCH GENERATOR
+      // ==========================================
+      function buildDemoMatchData() {
+        const demoRallies = [
+          { id: 1, start: 1.0,  end: 3.4,  strokes: 3, peakSpeed: 68, avgSpeed: 54, phase: 'serve',   zone: '正手長', skill: '發球直接/搶攻', outcome: 'win',  note: '逆旋轉發短球後正手側身搶拉直線' },
+          { id: 2, start: 5.2,  end: 8.8,  strokes: 6, peakSpeed: 76, avgSpeed: 61, phase: 'rally',   zone: '反手長', skill: '反手快撕',     outcome: 'win',  note: '反手相持加速壓制對手反手底線' },
+          { id: 3, start: 10.6, end: 12.8, strokes: 2, peakSpeed: 49, avgSpeed: 42, phase: 'receive', zone: '中路短', skill: '擺短控制',     outcome: 'loss', note: '接發球冒高被對手直接挑打' },
+          { id: 4, start: 14.5, end: 18.6, strokes: 7, peakSpeed: 84, avgSpeed: 66, phase: 'rally',   zone: '正手長', skill: '正手拉弧圈',   outcome: 'win',  note: '反手轉正手大角度變線得分' },
+          { id: 5, start: 20.4, end: 22.7, strokes: 3, peakSpeed: 72, avgSpeed: 58, phase: 'serve',   zone: '中路長', skill: '發球直接/搶攻', outcome: 'win',  note: '發急長球偷襲中路追身' },
+          { id: 6, start: 24.5, end: 27.1, strokes: 4, peakSpeed: 64, avgSpeed: 51, phase: 'receive', zone: '反手短', skill: '反手擰拉',     outcome: 'win',  note: '台內反手擰拉上手轉主動' },
+          { id: 7, start: 29.0, end: 33.8, strokes: 8, peakSpeed: 88, avgSpeed: 69, phase: 'rally',   zone: '中路長', skill: '中台對拉',     outcome: 'loss', note: '中台相持還原偏慢導致正手漏球' },
+          { id: 8, start: 35.6, end: 38.0, strokes: 3, peakSpeed: 74, avgSpeed: 59, phase: 'serve',   zone: '正手短', skill: '發球直接/搶攻', outcome: 'loss', note: '第三板側身拉球下網' },
+          { id: 9, start: 39.8, end: 42.3, strokes: 4, peakSpeed: 67, avgSpeed: 53, phase: 'receive', zone: '正手長', skill: '劈長搶攻',     outcome: 'win',  note: '劈長底線逼對手起下旋後反拉' },
+          { id: 10, start: 43.8, end: 47.0, strokes: 5, peakSpeed: 81, avgSpeed: 63, phase: 'rally',  zone: '反手長', skill: '正手拉弧圈',   outcome: 'win',  note: '連續兩板高品質正手弧圈得分' }
+        ];
+
+        // Generate synthetic energy series & ball trajectories synced to demoRallies
+        const energySeries = [];
+        const ballTracks = [];
+        const step = 0.2;
+        for (let t = 0; t <= 48.0; t = +(t + step).toFixed(2)) {
+          const active = demoRallies.find(r => t >= r.start && t <= r.end);
+          if (active) {
+            const progress = (t - active.start) / Math.max(0.2, active.end - active.start);
+            const osc = Math.abs(Math.sin(progress * active.strokes * Math.PI));
+            const energy = +(28 + osc * 62).toFixed(1);
+            const speed = +(active.avgSpeed * 0.7 + osc * (active.peakSpeed - active.avgSpeed * 0.7)).toFixed(1);
+            energySeries.push({ t, energy, speed });
+
+            // Ball path bouncing between near player (bottom) and far player (top)
+            const target = zoneToNormalizedCoord(active.zone);
+            const cycle = (progress * active.strokes) % 2;
+            const goingUp = cycle < 1;
+            const p = goingUp ? cycle : 2 - cycle;
+            const bx = state.roi.x + state.roi.w * (0.5 + (target.x - 0.5) * p + Math.sin(progress * 9) * 0.08);
+            const by = state.roi.y + state.roi.h * (0.92 - p * (0.92 - target.y * 0.55));
+            ballTracks.push({ t, x: bx, y: by, speed, zone: active.zone, rallyId: active.id });
+          } else {
+            energySeries.push({ t, energy: +(4 + Math.sin(t * 2) * 2).toFixed(1), speed: 0 });
+          }
+        }
+        return { rallies: demoRallies, energySeries, ballTracks };
+      }
+
+      function loadDemoMode() {
+        stopPlayback();
+        state.mode = 'demo';
+        state.duration = 48.0;
+        state.currentTime = 0;
+        state.videoName = '示範比賽：右手橫拍對拉實戰 (48s)';
+        state.roi = { x: 0.16, y: 0.28, w: 0.68, h: 0.54 };
+
+        el.video.classList.add('hidden');
+        el.demoCanvas.classList.remove('hidden');
+        el.filenameLabel.textContent = state.videoName;
+        el.modeBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span>示範賽事模式';
+        el.modeBadge.className = 'hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+
+        const demo = buildDemoMatchData();
+        state.rallies = demo.rallies;
+        state.energySeries = demo.energySeries;
+        state.ballTracks = demo.ballTracks;
+
+        syncStageCanvasSizes();
+        renderAllAnalytics();
+        renderCurrentFrame();
+        showToast('已載入示範賽事並完成自動分析，按空白鍵即可播放檢視！', 'success');
+      }
+
+      // ==========================================
+      // 5. REAL VIDEO UPLOAD & COMPUTER VISION ENGINE
+      // ==========================================
+      function handleVideoFile(file) {
+        if (!file || !file.type.startsWith('video/')) {
+          showToast('請上傳有效的影片格式（MP4、MOV、WebM）', 'error');
+          return;
+        }
+        stopPlayback();
+        if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
+        state.videoUrl = URL.createObjectURL(file);
+        state.mode = 'video';
+        state.videoName = file.name;
+        state.currentTime = 0;
+
+        el.demoCanvas.classList.add('hidden');
+        el.video.classList.remove('hidden');
+        el.video.src = state.videoUrl;
+        el.video.load();
+
+        el.filenameLabel.textContent = `已載入：${file.name}`;
+        el.modeBadge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>實戰影片模式';
+        el.modeBadge.className = 'hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+
+        el.video.onloadedmetadata = () => {
+          state.duration = Number.isFinite(el.video.duration) && el.video.duration > 0 ? el.video.duration : 10;
+          el.timeDuration.textContent = formatTime(state.duration);
+          el.video.currentTime = 0;
+          state.rallies = [];
+          state.energySeries = [];
+          state.ballTracks = [];
+          syncStageCanvasSizes();
+          renderAllAnalytics();
+          renderCurrentFrame();
+          showToast(`影片已載入（${formatTime(state.duration)}），點擊「開始自動分析」或先校正球桌區域`, 'info');
+        };
+      }
+
+      function seekVideoTo(timeSec) {
+        return new Promise((resolve) => {
+          const clamped = Math.max(0, Math.min(state.duration, timeSec));
+          const onSeeked = () => {
+            el.video.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          el.video.addEventListener('seeked', onSeeked);
+          el.video.currentTime = clamped;
+          setTimeout(() => {
+            el.video.removeEventListener('seeked', onSeeked);
+            resolve();
+          }, 350);
+        });
+      }
+
+      async function runRealVideoAnalysis() {
+        if (state.mode === 'demo') {
+          // Re-run demo analysis with brief progress animation reflecting current sensitivity
+          state.isAnalyzing = true;
+          state.cancelAnalysis = false;
+          el.progressBar.classList.remove('hidden');
+          el.btnAnalyze.disabled = true;
+          for (let p = 10; p <= 100; p += 15) {
+            if (state.cancelAnalysis) break;
+            el.progressFill.style.width = `${p}%`;
+            el.progressPct.textContent = `${p}%`;
+            el.progressText.textContent = p < 50 ? '正在偵測示範影片球體軌跡...' : '正在進行三段式回合切分與落點分類...';
+            await new Promise(r => setTimeout(r, 90));
+          }
+          const demo = buildDemoMatchData();
+          state.rallies = demo.rallies;
+          state.energySeries = demo.energySeries;
+          state.ballTracks = demo.ballTracks;
+          state.isAnalyzing = false;
+          el.progressBar.classList.add('hidden');
+          el.btnAnalyze.disabled = false;
+          renderAllAnalytics();
+          renderCurrentFrame();
+          showToast('示範比賽自動分析完成！共偵測 10 個回合。', 'success');
+          return;
+        }
+
+        if (!el.video.src || !Number.isFinite(el.video.duration) || el.video.duration <= 0) {
+          showToast('請先上傳打球影片再進行分析', 'warn');
+          return;
+        }
+
+        stopPlayback();
+        state.isAnalyzing = true;
+        state.cancelAnalysis = false;
+        el.progressBar.classList.remove('hidden');
+        el.btnAnalyze.disabled = true;
+        el.btnAnalyzeLabel.textContent = '分析中...';
+
+        // Prepare offscreen CV canvas (scaled for fast, accurate pixel processing)
+        const procW = 240;
+        const procH = 135;
+        el.cvCanvas.width = procW;
+        el.cvCanvas.height = procH;
+        const cvCtx = el.cvCanvas.getContext('2d', { willReadFrequently: true });
+
+        const fps = state.settings.fps;
+        const step = 1 / fps;
+        // Analyze up to 180 seconds smoothly to keep browser responsive
+        const maxAnalyzeDuration = Math.min(state.duration, 180);
+        const totalSteps = Math.max(1, Math.floor(maxAnalyzeDuration / step));
+
+        const roiX0 = Math.floor(state.roi.x * procW);
+        const roiY0 = Math.floor(state.roi.y * procH);
+        const roiX1 = Math.min(procW, Math.ceil((state.roi.x + state.roi.w) * procW));
+        const roiY1 = Math.min(procH, Math.ceil((state.roi.y + state.roi.h) * procH));
+        const roiPixels = Math.max(1, (roiX1 - roiX0) * (roiY1 - roiY0));
+
+        let prevData = null;
+        let prevBall = null;
+        const energySeries = [];
+        const ballTracks = [];
+
+        const sensFactor = (100 - state.settings.sensitivity) / 100; // lower = more sensitive
+        const diffThresh = Math.round(16 + sensFactor * 28);
+        const colorMode = state.settings.ballColor;
+
+        for (let i = 0; i <= totalSteps; i++) {
+          if (state.cancelAnalysis) break;
+          const t = +(i * step).toFixed(2);
+          await seekVideoTo(t);
+          cvCtx.drawImage(el.video, 0, 0, procW, procH);
+          const frame = cvCtx.getImageData(0, 0, procW, procH).data;
+
+          let motionSum = 0;
+          let ballWeightedX = 0;
+          let ballWeightedY = 0;
+          let ballWeightSum = 0;
+
+          if (prevData) {
+            for (let y = roiY0; y < roiY1; y++) {
+              for (let x = roiX0; x < roiX1; x++) {
+                const idx = (y * procW + x) * 4;
+                const r = frame[idx], g = frame[idx + 1], b = frame[idx + 2];
+                const dr = Math.abs(r - prevData[idx]);
+                const dg = Math.abs(g - prevData[idx + 1]);
+                const db = Math.abs(b - prevData[idx + 2]);
+                const diff = (dr + dg + db) / 3;
+
+                if (diff > diffThresh) {
+                  motionSum += diff;
+                  // Check bright/ball pixel candidate
+                  const isWhiteBall = r > 185 && g > 185 && b > 175 && Math.abs(r - b) < 35;
+                  const isOrangeBall = r > 195 && g > 110 && g < 195 && b < 110;
+                  const isBallColor =
+                    colorMode === 'white' ? isWhiteBall :
+                    colorMode === 'orange' ? isOrangeBall :
+                    (isWhiteBall || isOrangeBall);
+
+                  if (isBallColor) {
+                    const w = diff;
+                    ballWeightedX += x * w;
+                    ballWeightedY += y * w;
+                    ballWeightSum += w;
+                  }
+                }
+              }
+            }
+          }
+
+          prevData = new Uint8ClampedArray(frame);
+
+          // Normalize motion energy to 0..100
+          const rawEnergy = (motionSum / roiPixels) * 3.8;
+          const energy = +Math.min(100, rawEnergy).toFixed(1);
+
+          let speedKmh = 0;
+          if (ballWeightSum > 80) {
+            const bx = (ballWeightedX / ballWeightSum) / procW;
+            const by = (ballWeightedY / ballWeightSum) / procH;
+            if (prevBall && (t - prevBall.t) <= step * 2.5) {
+              const dx = (bx - prevBall.x) / Math.max(0.1, state.roi.w);
+              const dy = (by - prevBall.y) / Math.max(0.1, state.roi.h);
+              // ITTF table length = 2.74m
+              const distMeters = Math.hypot(dx * 1.525, dy * 2.74);
+              const dt = Math.max(0.04, t - prevBall.t);
+              speedKmh = +Math.min(125, (distMeters / dt) * 3.6).toFixed(1);
+            }
+            const zone = mapPointToZone(bx, by);
+            ballTracks.push({ t, x: bx, y: by, speed: speedKmh, zone });
+            prevBall = { t, x: bx, y: by };
+          } else {
+            prevBall = null;
+          }
+
+          energySeries.push({ t, energy, speed: speedKmh });
+
+          if (i % 3 === 0 || i === totalSteps) {
+            const pct = Math.min(100, Math.round((i / totalSteps) * 100));
+            el.progressFill.style.width = `${pct}%`;
+            el.progressPct.textContent = `${pct}%`;
+            el.progressText.textContent = `正在分析影格 ${formatTime(t)} / ${formatTime(maxAnalyzeDuration)}（已追蹤 ${ballTracks.length} 個球體座標）`;
+          }
+        }
+
+        // Segment Rallies from energySeries & ballTracks
+        const rallies = segmentRalliesFromSignals(energySeries, ballTracks);
+        state.energySeries = energySeries;
+        state.ballTracks = ballTracks;
+        state.rallies = rallies;
+
+        state.isAnalyzing = false;
+        el.progressBar.classList.add('hidden');
+        el.btnAnalyze.disabled = false;
+        el.btnAnalyzeLabel.textContent = '重新自動分析';
+
+        await seekVideoTo(rallies.length ? rallies[0].start : 0);
+        state.currentTime = el.video.currentTime;
+        renderAllAnalytics();
+        renderCurrentFrame();
+
+        if (state.cancelAnalysis) {
+          showToast('已中止分析，已保留目前已偵測的片段數據。', 'warn');
+        } else if (rallies.length === 0) {
+          showToast('未偵測到明顯擊球回合，建議調高「擊球偵測靈敏度」或重新校正球桌區域後再試。', 'warn');
+        } else {
+          showToast(`自動分析完成！共偵測 ${rallies.length} 個回合與 ${ballTracks.length} 筆球路軌跡。`, 'success');
+        }
+      }
+
+      function segmentRalliesFromSignals(energySeries, ballTracks) {
+        if (!energySeries.length) return [];
+        const avgE = energySeries.reduce((s, d) => s + d.energy, 0) / energySeries.length;
+        const sensBoost = (state.settings.sensitivity - 50) * 0.14;
+        const activeThresh = Math.max(5.5, avgE * 0.85 - sensBoost);
+        const minGapSec = 1.6;
+        const minRallySec = 0.7;
+
+        const segments = [];
+        let cur = null;
+        let idleSince = null;
+
+        for (const pt of energySeries) {
+          if (pt.energy >= activeThresh) {
+            if (!cur) {
+              cur = { start: pt.t, end: pt.t, points: [pt] };
+            } else {
+              cur.end = pt.t;
+              cur.points.push(pt);
+            }
+            idleSince = null;
+          } else if (cur) {
+            if (idleSince === null) idleSince = pt.t;
+            if (pt.t - idleSince >= minGapSec) {
+              if (cur.end - cur.start >= minRallySec) segments.push(cur);
+              cur = null;
+              idleSince = null;
+            }
+          }
+        }
+        if (cur && cur.end - cur.start >= minRallySec) segments.push(cur);
+
+        return segments.map((seg, idx) => {
+          const tracks = ballTracks.filter(b => b.t >= seg.start && b.t <= seg.end);
+          // Count local motion peaks as stroke estimate
+          let peaks = 0;
+          for (let i = 1; i < seg.points.length - 1; i++) {
+            const p = seg.points[i].energy;
+            if (p > seg.points[i - 1].energy && p >= seg.points[i + 1].energy && p > activeThresh * 1.15) {
+              peaks++;
+            }
+          }
+          const duration = Math.max(0.5, seg.end - seg.start);
+          const strokes = Math.max(1, Math.min(25, peaks || Math.round(duration * 1.45)));
+          const speeds = tracks.map(b => b.speed).filter(s => s > 8);
+          const peakSpeed = speeds.length ? Math.round(Math.max(...speeds)) : Math.round(42 + Math.min(48, avgE * 1.2));
+          const avgSpeed = speeds.length ? Math.round(speeds.reduce((a, b) => a + b, 0) / speeds.length) : Math.round(peakSpeed * 0.78);
+
+          // Determine most frequent placement zone
+          const zoneCount = {};
+          tracks.forEach(b => { zoneCount[b.zone] = (zoneCount[b.zone] || 0) + 1; });
+          const topZone = Object.entries(zoneCount).sort((a, b) => b[1] - a[1])[0]?.[0] || ZONES[idx % ZONES.length];
+
+          // Classify 3-phase based on stroke count
+          let phase = 'rally';
+          if (strokes <= 3) phase = idx % 2 === 0 ? 'serve' : 'receive';
+          else if (strokes === 4) phase = 'receive';
+
+          const defaultSkill =
+            phase === 'serve' ? '發球直接/搶攻' :
+            phase === 'receive' ? (topZone.includes('短') ? '擺短控制' : '劈長搶攻') :
+            (peakSpeed >= 68 ? '正手拉弧圈' : '反手快撕');
+
+          return {
+            id: idx + 1,
+            start: +seg.start.toFixed(1),
+            end: +seg.end.toFixed(1),
+            strokes,
+            peakSpeed,
+            avgSpeed,
+            phase,
+            zone: topZone,
+            skill: defaultSkill,
+            outcome: 'unknown',
+            note: '自動偵測回合（可點擊右側微調）'
+          };
+        });
+      }
+
+      // ==========================================
+      // 6. STAGE RENDERING (DEMO COURT + CV OVERLAY)
+      // ==========================================
+      function syncStageCanvasSizes() {
+        const rect = el.stage.getBoundingClientRect();
+        const w = Math.max(320, Math.round(rect.width));
+        const h = Math.max(180, Math.round(rect.height));
+        if (el.demoCanvas.width !== w || el.demoCanvas.height !== h) {
+          el.demoCanvas.width = w;
+          el.demoCanvas.height = h;
+        }
+        if (el.overlayCanvas.width !== w || el.overlayCanvas.height !== h) {
+          el.overlayCanvas.width = w;
+          el.overlayCanvas.height = h;
+        }
+      }
+
+      function renderDemoCourt(ctx, w, h, t) {
+        // Dark stadium floor
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+        bgGrad.addColorStop(0, '#0c1526');
+        bgGrad.addColorStop(1, '#111d32');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Court barriers
+        ctx.fillStyle = '#172540';
+        ctx.fillRect(w * 0.05, h * 0.12, w * 0.90, h * 0.08);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(w * 0.05, h * 0.12, w * 0.90, h * 0.08);
+
+        // Perspective Table Tennis Table
+        const rx = state.roi.x * w;
+        const ry = state.roi.y * h;
+        const rw = state.roi.w * w;
+        const rh = state.roi.h * h;
+
+        const topInset = rw * 0.12;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(rx + topInset, ry);
+        ctx.lineTo(rx + rw - topInset, ry);
+        ctx.lineTo(rx + rw, ry + rh);
+        ctx.lineTo(rx, ry + rh);
+        ctx.closePath();
+
+        const tableGrad = ctx.createLinearGradient(0, ry, 0, ry + rh);
+        tableGrad.addColorStop(0, '#134e8a');
+        tableGrad.addColorStop(1, '#1d4ed8');
+        ctx.fillStyle = tableGrad;
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#f8fafc';
+        ctx.stroke();
+
+        // Center line
+        ctx.beginPath();
+        ctx.moveTo(rx + rw * 0.5, ry);
+        ctx.lineTo(rx + rw * 0.5, ry + rh);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.65)';
+        ctx.stroke();
+
+        // Net
+        const netY = ry + rh * 0.48;
+        ctx.beginPath();
+        ctx.moveTo(rx + topInset * 0.45 - 8, netY);
+        ctx.lineTo(rx + rw - topInset * 0.45 + 8, netY);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.9)';
+        ctx.stroke();
+
+        // Animated Player Silhouettes (far & near)
+        const track = findClosestTrack(t);
+        const pxNear = track ? Math.max(rx, Math.min(rx + rw, track.x * w)) : w * 0.5;
+        const pxFar = track ? Math.max(rx + topInset, Math.min(rx + rw - topInset, (1 - (track.x - 0.5) * 0.6) * w * 0.5)) : w * 0.5;
+
+        // Far opponent indicator
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.85)';
+        ctx.beginPath();
+        ctx.arc(pxFar, ry - 14, 9, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Near player indicator (You)
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.9)';
+        ctx.beginPath();
+        ctx.arc(pxNear, ry + rh + 16, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function findClosestTrack(t) {
+        if (!state.ballTracks.length) return null;
+        let best = null;
+        let bestDt = 0.25;
+        for (const b of state.ballTracks) {
+          const dt = Math.abs(b.t - t);
+          if (dt < bestDt) {
+            bestDt = dt;
+            best = b;
+          }
+        }
+        return best;
+      }
+
+      function renderOverlayCanvas(t) {
+        const ctx = el.overlayCanvas.getContext('2d');
+        const w = el.overlayCanvas.width;
+        const h = el.overlayCanvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        const rx = state.roi.x * w;
+        const ry = state.roi.y * h;
+        const rw = state.roi.w * w;
+        const rh = state.roi.h * h;
+
+        // 1. Table ROI & 9-Zone Grid
+        if (state.settings.showGrid || state.isEditingRoi) {
+          ctx.save();
+          ctx.strokeStyle = state.isEditingRoi ? '#fbbf24' : 'rgba(34, 211, 238, 0.45)';
+          ctx.lineWidth = state.isEditingRoi ? 2.5 : 1.2;
+          ctx.setLineDash(state.isEditingRoi ? [6, 4] : [4, 4]);
+          ctx.strokeRect(rx, ry, rw, rh);
+          ctx.setLineDash([]);
+
+          // 3x2 grid lines
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.22)';
+          ctx.lineWidth = 1;
+          for (let c = 1; c <= 2; c++) {
+            ctx.beginPath();
+            ctx.moveTo(rx + (rw * c) / 3, ry);
+            ctx.lineTo(rx + (rw * c) / 3, ry + rh);
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.moveTo(rx, ry + rh * 0.5);
+          ctx.lineTo(rx + rw, ry + rh * 0.5);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 2. Ball Trajectory Trail
+        const recentTracks = state.ballTracks.filter(b => b.t <= t && b.t >= t - 1.1);
+        if (state.settings.showTrajectory && recentTracks.length > 1) {
+          ctx.save();
+          for (let i = 1; i < recentTracks.length; i++) {
+            const p0 = recentTracks[i - 1];
+            const p1 = recentTracks[i];
+            const alpha = Math.max(0.1, 1 - (t - p1.t) / 1.1);
+            ctx.beginPath();
+            ctx.moveTo(p0.x * w, p0.y * h);
+            ctx.lineTo(p1.x * w, p1.y * h);
+            ctx.strokeStyle = `rgba(34, 211, 238, ${alpha * 0.9})`;
+            ctx.lineWidth = 2 + alpha * 2.5;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // 3. Current Ball Point & Motion Energy Ring
+        const currentTrack = recentTracks[recentTracks.length - 1];
+        if (currentTrack && Math.abs(t - currentTrack.t) < 0.3) {
+          const cx = currentTrack.x * w;
+          const cy = currentTrack.y * h;
+
+          if (state.settings.showMotion) {
+            ctx.save();
+            const pulseR = 14 + Math.min(22, currentTrack.speed * 0.22);
+            const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, pulseR);
+            grad.addColorStop(0, 'rgba(251, 191, 36, 0.45)');
+            grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(cx, cy, pulseR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Ball dot
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.shadowColor = '#22d3ee';
+          ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.restore();
+
+          // Speed & Zone floating label
+          if (state.settings.showLabels) {
+            const tag = `${currentTrack.zone} · ${Math.round(currentTrack.speed)} km/h`;
+            ctx.save();
+            ctx.font = '600 11px Inter, sans-serif';
+            const tw = ctx.measureText(tag).width + 12;
+            const lx = Math.min(w - tw - 6, Math.max(6, cx + 10));
+            const ly = Math.max(24, cy - 12);
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.6)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(lx, ly - 14, tw, 20, 5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#e0f2fe';
+            ctx.fillText(tag, lx + 6, ly);
+            ctx.restore();
+          }
+        }
+
+        // 4. Update HUD
+        const activeRally = state.rallies.find(r => t >= r.start && t <= r.end);
+        el.hudSpeed.textContent = currentTrack ? `${Math.round(currentTrack.speed)} km/h` : '0 km/h';
+        if (activeRally) {
+          const prog = (t - activeRally.start) / Math.max(0.2, activeRally.end - activeRally.start);
+          const curStroke = Math.min(activeRally.strokes, Math.max(1, Math.ceil(prog * activeRally.strokes)));
+          el.hudStrokes.textContent = `${curStroke} / ${activeRally.strokes} 板`;
+          const pm = PHASE_META[activeRally.phase] || PHASE_META.rally;
+          el.hudPhasePill.textContent = `回合 #${activeRally.id} · ${pm.label}`;
+          el.hudPhasePill.style.color = pm.color;
+        } else {
+          el.hudStrokes.textContent = '0 板';
+          el.hudPhasePill.textContent = '回合間隙';
+          el.hudPhasePill.style.color = '#94a3b8';
+        }
+      }
+
+      function renderCurrentFrame() {
+        const t = state.mode === 'video' ? (el.video.currentTime || 0) : state.currentTime;
+        state.currentTime = t;
+        el.timeCurrent.textContent = formatTime(t);
+        el.timeDuration.textContent = formatTime(state.duration);
+        const pct = state.duration > 0 ? Math.min(100, Math.max(0, (t / state.duration) * 100)) : 0;
+        el.timelinePlayhead.style.left = `${pct}%`;
+
+        if (state.mode === 'demo') {
+          const ctx = el.demoCanvas.getContext('2d');
+          renderDemoCourt(ctx, el.demoCanvas.width, el.demoCanvas.height, t);
+        }
+        renderOverlayCanvas(t);
+      }
+
+      // ==========================================
+      // 7. PLAYBACK ENGINE
+      // ==========================================
+      function updatePlayButtonUI() {
+        el.iconPlayPause.setAttribute('data-lucide', state.isPlaying ? 'pause' : 'play');
+        lucide.createIcons();
+      }
+
+      function startPlayback() {
+        if (state.isAnalyzing) return;
+        if (state.rafId) cancelAnimationFrame(state.rafId);
+        state.isPlaying = true;
+        updatePlayButtonUI();
+
+        if (state.mode === 'video') {
+          el.video.playbackRate = state.playbackRate;
+          el.video.play().catch(() => {});
+        }
+        state.lastFrameTs = performance.now();
+
+        const loop = (now) => {
+          if (!state.isPlaying) return;
+          const dt = (now - state.lastFrameTs) / 1000;
+          state.lastFrameTs = now;
+
+          if (state.mode === 'demo') {
+            state.currentTime += dt * state.playbackRate;
+            if (state.currentTime >= state.duration) {
+              state.currentTime = 0;
+            }
+          } else {
+            if (el.video.ended) {
+              stopPlayback();
+              return;
+            }
+            state.currentTime = el.video.currentTime;
+          }
+          renderCurrentFrame();
+          state.rafId = requestAnimationFrame(loop);
+        };
+        state.rafId = requestAnimationFrame(loop);
+      }
+
+      function stopPlayback() {
+        state.isPlaying = false;
+        if (state.rafId) {
+          cancelAnimationFrame(state.rafId);
+          state.rafId = null;
+        }
+        if (state.mode === 'video' && !el.video.paused) {
+          el.video.pause();
+        }
+        updatePlayButtonUI();
+      }
+
+      function jumpToTime(sec) {
+        const clamped = Math.max(0, Math.min(state.duration, sec));
+        state.currentTime = clamped;
+        if (state.mode === 'video' && el.video.src) {
+          el.video.currentTime = clamped;
+        }
+        renderCurrentFrame();
+      }
+
+      // ==========================================
+      // 8. ANALYTICS COMPUTATION & RENDERING
+      // ==========================================
+      function computeMetrics() {
+        const rallies = state.rallies;
+        const total = rallies.length;
+        const totalStrokes = rallies.reduce((s, r) => s + r.strokes, 0);
+        const avgStrokes = total ? totalStrokes / total : 0;
+        const peakSpeed = total ? Math.max(...rallies.map(r => r.peakSpeed)) : 0;
+        const avgSpeed = total ? Math.round(rallies.reduce((s, r) => s + r.avgSpeed, 0) / total) : 0;
+
+        const wins = rallies.filter(r => r.outcome === 'win').length;
+        const losses = rallies.filter(r => r.outcome === 'loss').length;
+        const decided = wins + losses;
+        const winRate = decided ? Math.round((wins / decided) * 100) : 0;
+
+        const totalActiveSec = rallies.reduce((s, r) => s + Math.max(0.5, r.end - r.start), 0);
+        const tempo = totalActiveSec > 0 ? +(totalStrokes / totalActiveSec).toFixed(2) : 0;
+
+        const calcPhase = (phaseKey) => {
+          const list = rallies.filter(r => r.phase === phaseKey);
+          const pDecided = list.filter(r => r.outcome === 'win' || r.outcome === 'loss');
+          const pWins = list.filter(r => r.outcome === 'win').length;
+          return {
+            count: list.length,
+            useRate: total ? Math.round((list.length / total) * 100) : 0,
+            winRate: pDecided.length ? Math.round((pWins / pDecided.length) * 100) : 0,
+            decided: pDecided.length
+          };
+        };
+
+        return {
+          total, avgStrokes, peakSpeed, avgSpeed, wins, losses, decided, winRate, tempo,
+          phases: {
+            serve: calcPhase('serve'),
+            receive: calcPhase('receive'),
+            rally: calcPhase('rally')
+          }
+        };
+      }
+
+      function renderAllAnalytics() {
+        const m = computeMetrics();
+
+        // 1. KPI Cards
+        el.kpiRallies.textContent = m.total;
+        el.kpiAvgStrokes.textContent = m.avgStrokes.toFixed(1);
+        el.kpiPeakSpeed.textContent = m.peakSpeed;
+        el.kpiAvgSpeed.textContent = m.avgSpeed;
+        el.kpiWinRate.textContent = m.decided ? `${m.winRate}%` : '--';
+        el.kpiWinLoss.textContent = `${m.wins}勝 ${m.losses}負`;
+        el.kpiTempo.textContent = m.tempo.toFixed(1);
+        el.kpiTempoBadge.textContent = m.tempo >= 1.8 ? '高壓快節奏' : m.tempo >= 1.2 ? '標準比賽節奏' : '偏慢/調整中';
+        el.badgeRallyCount.textContent = m.total;
+
+        // 2. Timeline Markers
+        renderTimelineMarkers();
+
+        // 3. 3-Phase Cards
+        const setGrade = (node, win, target, decided) => {
+          if (!decided) { node.textContent = '待標記'; return; }
+          if (win >= target) node.textContent = '優秀達標';
+          else if (win >= target - 12) node.textContent = '接近標準';
+          else node.textContent = '重點加強';
+        };
+        el.p1Win.textContent = m.phases.serve.decided ? `${m.phases.serve.winRate}%` : '--';
+        el.p1Use.textContent = `${m.phases.serve.useRate}%`;
+        setGrade(el.p1Grade, m.phases.serve.winRate, 65, m.phases.serve.decided);
+
+        el.p2Win.textContent = m.phases.receive.decided ? `${m.phases.receive.winRate}%` : '--';
+        el.p2Use.textContent = `${m.phases.receive.useRate}%`;
+        setGrade(el.p2Grade, m.phases.receive.winRate, 50, m.phases.receive.decided);
+
+        el.p3Win.textContent = m.phases.rally.decided ? `${m.phases.rally.winRate}%` : '--';
+        el.p3Use.textContent = `${m.phases.rally.useRate}%`;
+        setGrade(el.p3Grade, m.phases.rally.winRate, 50, m.phases.rally.decided);
+
+        // 4. Charts & Heatmap & Diagnosis & Table & Report
+        renderThreePhaseChart(m);
+        renderDiagnosis(m);
+        renderHeatmap();
+        renderEnergyChart();
+        renderStrokesChart();
+        renderRallyTable();
+        generateReportText(m);
+      }
+
+      function renderTimelineMarkers() {
+        el.timelineMarkers.innerHTML = '';
+        if (!state.duration || !state.rallies.length) return;
+        state.rallies.forEach((r) => {
+          const left = (r.start / state.duration) * 100;
+          const width = Math.max(1.2, ((r.end - r.start) / state.duration) * 100);
+          const pm = PHASE_META[r.phase] || PHASE_META.rally;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.style.left = `${left}%`;
+          btn.style.width = `${width}%`;
+          btn.style.backgroundColor = pm.bg;
+          btn.style.borderColor = pm.color;
+          btn.className = 'absolute top-1 bottom-1 rounded border text-[9px] font-mono text-white/90 hover:brightness-125 transition overflow-hidden';
+          btn.title = `回合 #${r.id} (${formatTime(r.start)}) · ${pm.label} · ${r.strokes}板 · ${r.zone}`;
+          btn.textContent = r.id;
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            jumpToTime(r.start);
+            el.timelineInfo.textContent = `回合 #${r.id}｜${pm.label} · ${r.strokes}板 · ${r.zone} · ${r.skill}`;
+          });
+          el.timelineMarkers.appendChild(btn);
+        });
+      }
+
+      function renderThreePhaseChart(m) {
+        const ctx = document.getElementById('chart-three-phase').getContext('2d');
+        if (state.charts.threePhase) state.charts.threePhase.destroy();
+        state.charts.threePhase = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: ['發球搶攻段 (1,3板)', '接發球搶攻段 (2,4板)', '相持段 (5板+)'],
+            datasets: [
+              {
+                label: '得分率 (%)',
+                data: [m.phases.serve.winRate, m.phases.receive.winRate, m.phases.rally.winRate],
+                backgroundColor: ['rgba(34,211,238,0.8)', 'rgba(251,191,36,0.8)', 'rgba(52,211,153,0.8)'],
+                borderRadius: 6
+              },
+              {
+                label: '使用率 (%)',
+                data: [m.phases.serve.useRate, m.phases.receive.useRate, m.phases.rally.useRate],
+                backgroundColor: 'rgba(148,163,184,0.35)',
+                borderColor: 'rgba(148,163,184,0.7)',
+                borderWidth: 1,
+                borderRadius: 6
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+              y: { beginAtZero: true, max: 100, grid: { color: 'rgba(51,65,85,0.4)' }, ticks: { color: '#94a3b8' } },
+              x: { grid: { display: false }, ticks: { color: '#cbd5e1', font: { size: 11 } } }
+            },
+            plugins: {
+              legend: { labels: { color: '#cbd5e1', font: { size: 11 } } }
+            }
+          }
+        });
+      }
+
+      function renderDiagnosis(m) {
+        const items = [];
+        if (m.total === 0) {
+          el.aiDiagnosisList.innerHTML = '<p class="text-slate-400">尚未有分析回合，請上傳影片並點擊「開始自動分析」。</p>';
+          return;
+        }
+        if (m.phases.serve.decided > 0) {
+          if (m.phases.serve.winRate >= 65) {
+            items.push({ color: 'border-cyan-500/40 bg-cyan-500/10', title: '發球搶攻段表現強勢', desc: `得分率達 ${m.phases.serve.winRate}%，前三板主動上手效率佳，建議持續透過發球旋轉與落點變化維持壓迫。` });
+          } else {
+            items.push({ color: 'border-rose-500/40 bg-rose-500/10', title: '發球搶攻段需提升命中率', desc: `目前得分率 ${m.phases.serve.winRate}%（低於 65% 基準），建議加強發球後還原速度與第三板半出台球起板穩定度。` });
+          }
+        }
+        if (m.phases.receive.decided > 0) {
+          if (m.phases.receive.winRate >= 50) {
+            items.push({ color: 'border-amber-500/40 bg-amber-500/10', title: '接發球控制穩定', desc: `接搶得分率 ${m.phases.receive.winRate}%，能有效限制對手第三板搶攻並創造第四板反擊機會。` });
+          } else {
+            items.push({ color: 'border-amber-500/40 bg-amber-500/10', title: '接發球冒高或被動偏多', desc: `接搶得分率 ${m.phases.receive.winRate}%，建議強化台內擺短弧線控制，搭配反手擰拉或劈長底線打亂對手站位。` });
+          }
+        }
+        if (m.phases.rally.decided > 0) {
+          items.push({
+            color: 'border-emerald-500/40 bg-emerald-500/10',
+            title: m.phases.rally.winRate >= 50 ? '相持段厚度充足' : '相持段變線與還原待加強',
+            desc: `相持段佔比 ${m.phases.rally.useRate}%、得分率 ${m.phases.rally.winRate}%（平均 ${m.avgStrokes.toFixed(1)} 板/回合）。${m.phases.rally.winRate >= 50 ? '正反手銜接流暢，可嘗試增加中路追身落點。' : '多板對拉後容易出現重心偏移，建議安排多球正反手轉換步法訓練。'}`
+          });
+        }
+        if (!m.decided) {
+          items.push({ color: 'border-slate-700 bg-slate-900', title: '已自動完成回合與落點切分', desc: `共偵測 ${m.total} 個回合、最高球速約 ${m.peakSpeed} km/h。前往「回合清單與微調」標記各回合得失分，即可解鎖完整三段得分率診斷。` });
+        }
+
+        el.aiDiagnosisList.innerHTML = items.map(it => `
+          <div class="rounded-lg border p-2.5 ${it.color}">
+            <div class="font-bold text-slate-100 mb-0.5">${it.title}</div>
+            <p class="text-slate-300 leading-relaxed">${it.desc}</p>
+          </div>
+        `).join('');
+      }
+
+      function renderHeatmap() {
+        const canvas = el.heatmapCanvas;
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        const filter = el.heatmapFilter.value;
+        const filtered = state.rallies.filter(r => {
+          if (filter === 'win') return r.outcome === 'win';
+          if (filter === 'loss') return r.outcome === 'loss';
+          if (filter === 'serve' || filter === 'receive' || filter === 'rally') return r.phase === filter;
+          return true;
+        });
+
+        // Draw Table Background
+        const pad = 16;
+        const tw = w - pad * 2;
+        const th = h - pad * 2;
+        ctx.fillStyle = '#0f3d75';
+        ctx.fillRect(pad, pad, tw, th);
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(pad, pad, tw, th);
+
+        // Net line at bottom
+        ctx.strokeStyle = 'rgba(226,232,240,0.85)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(pad - 6, pad + th);
+        ctx.lineTo(pad + tw + 6, pad + th);
+        ctx.stroke();
+
+        // Count per zone
+        const counts = {};
+        ZONES.forEach(z => { counts[z] = 0; });
+        filtered.forEach(r => { if (counts[r.zone] !== undefined) counts[r.zone]++; });
+        const maxCount = Math.max(1, ...Object.values(counts));
+
+        const layout = [
+          { zone: '反手長', col: 0, row: 0 },
+          { zone: '中路長', col: 1, row: 0 },
+          { zone: '正手長', col: 2, row: 0 },
+          { zone: '反手短', col: 0, row: 1 },
+          { zone: '中路短', col: 1, row: 1 },
+          { zone: '正手短', col: 2, row: 1 }
+        ];
+
+        const cellW = tw / 3;
+        const cellH = th / 2;
+
+        layout.forEach(({ zone, col, row }) => {
+          const cx = pad + col * cellW;
+          const cy = pad + row * cellH;
+          const cnt = counts[zone];
+          const ratio = cnt / maxCount;
+
+          // Heat color
+          if (cnt > 0) {
+            const alpha = 0.18 + ratio * 0.62;
+            ctx.fillStyle = ratio > 0.65 ? `rgba(244, 63, 94, ${alpha})` : ratio > 0.35 ? `rgba(251, 191, 36, ${alpha})` : `rgba(34, 211, 238, ${alpha})`;
+            ctx.fillRect(cx + 2, cy + 2, cellW - 4, cellH - 4);
+          }
+
+          ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cx, cy, cellW, cellH);
+
+          // Text labels
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = '600 12px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(zone, cx + cellW / 2, cy + cellH / 2 - 6);
+
+          ctx.fillStyle = cnt > 0 ? '#ffffff' : '#94a3b8';
+          ctx.font = '700 16px ui-monospace, monospace';
+          const pct = filtered.length ? Math.round((cnt / filtered.length) * 100) : 0;
+          ctx.fillText(`${cnt} (${pct}%)`, cx + cellW / 2, cy + cellH / 2 + 16);
+        });
+      }
+
+      function renderEnergyChart() {
+        const ctx = document.getElementById('chart-energy').getContext('2d');
+        if (state.charts.energy) state.charts.energy.destroy();
+
+        // Downsample if very long
+        const step = Math.max(1, Math.ceil(state.energySeries.length / 120));
+        const sampled = state.energySeries.filter((_, i) => i % step === 0);
+
+        state.charts.energy = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: sampled.map(d => `${d.t.toFixed(1)}s`),
+            datasets: [
+              {
+                label: '動作動態能量',
+                data: sampled.map(d => d.energy),
+                borderColor: '#22d3ee',
+                backgroundColor: 'rgba(34,211,238,0.14)',
+                fill: true,
+                tension: 0.3,
+                pointRadius: 0
+              },
+              {
+                label: '估算球速 (km/h)',
+                data: sampled.map(d => d.speed),
+                borderColor: '#fbbf24',
+                borderWidth: 1.5,
+                tension: 0.3,
+                pointRadius: 0
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            onClick: (_, elements) => {
+              if (elements.length) {
+                const idx = elements[0].index;
+                if (sampled[idx]) jumpToTime(sampled[idx].t);
+              }
+            },
+            scales: {
+              y: { beginAtZero: true, grid: { color: 'rgba(51,65,85,0.35)' }, ticks: { color: '#94a3b8', font: { size: 10 } } },
+              x: { grid: { display: false }, ticks: { color: '#94a3b8', maxTicksLimit: 10, font: { size: 10 } } }
+            },
+            plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } }
+          }
+        });
+      }
+
+      function renderStrokesChart() {
+        const ctx = document.getElementById('chart-strokes').getContext('2d');
+        if (state.charts.strokes) state.charts.strokes.destroy();
+
+        const buckets = [0, 0, 0, 0];
+        state.rallies.forEach(r => {
+          if (r.strokes <= 2) buckets[0]++;
+          else if (r.strokes <= 4) buckets[1]++;
+          else if (r.strokes <= 6) buckets[2]++;
+          else buckets[3]++;
+        });
+
+        state.charts.strokes = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: ['1–2 板 (發接直接)', '3–4 板 (搶攻段)', '5–6 板 (短相持)', '7 板以上 (長相持)'],
+            datasets: [{
+              label: '回合數',
+              data: buckets,
+              backgroundColor: ['#38bdf8', '#fbbf24', '#34d399', '#a78bfa'],
+              borderRadius: 6
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+              y: { beginAtZero: true, ticks: { stepSize: 1, color: '#94a3b8' }, grid: { color: 'rgba(51,65,85,0.35)' } },
+              x: { grid: { display: false }, ticks: { color: '#cbd5e1', font: { size: 11 } } }
+            },
+            plugins: { legend: { display: false } }
+          }
+        });
+      }
+
+      function renderRallyTable() {
+        const fPhase = el.filterPhase.value;
+        const fOutcome = el.filterOutcome.value;
+        const rows = state.rallies.filter(r => {
+          if (fPhase !== 'all' && r.phase !== fPhase) return false;
+          if (fOutcome !== 'all' && r.outcome !== fOutcome) return false;
+          return true;
+        });
+
+        if (!rows.length) {
+          el.rallyTableBody.innerHTML = '<tr><td colspan="9" class="px-4 py-8 text-center text-slate-400">目前篩選條件下沒有回合紀錄</td></tr>';
+          return;
+        }
+
+        el.rallyTableBody.innerHTML = rows.map(r => `
+          <tr class="hover:bg-slate-800/40 transition" data-id="${r.id}">
+            <td class="px-3 py-2 font-mono text-slate-400">#${r.id}</td>
+            <td class="px-3 py-2">
+              <button type="button" class="btn-jump-rally inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 font-mono transition cursor-pointer" data-time="${r.start}">
+                <i data-lucide="play" class="w-3 h-3"></i>
+                ${formatTime(r.start)}
+              </button>
+            </td>
+            <td class="px-3 py-2 font-mono text-slate-200">${r.strokes}板 · <span class="text-amber-300">${r.peakSpeed}</span> km/h</td>
+            <td class="px-3 py-2">
+              <select class="rally-phase-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+                <option value="serve" ${r.phase === 'serve' ? 'selected' : ''}>發球搶攻段</option>
+                <option value="receive" ${r.phase === 'receive' ? 'selected' : ''}>接發球搶攻段</option>
+                <option value="rally" ${r.phase === 'rally' ? 'selected' : ''}>相持段</option>
+              </select>
+            </td>
+            <td class="px-3 py-2">
+              <select class="rally-zone-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+                ${ZONES.map(z => `<option value="${z}" ${r.zone === z ? 'selected' : ''}>${z}</option>`).join('')}
+              </select>
+            </td>
+            <td class="px-3 py-2">
+              <select class="rally-skill-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+                ${SKILLS.map(s => `<option value="${s}" ${r.skill === s ? 'selected' : ''}>${s}</option>`).join('')}
+              </select>
+            </td>
+            <td class="px-3 py-2">
+              <div class="inline-flex rounded-md overflow-hidden border border-slate-700 text-[11px]">
+                <button type="button" class="btn-outcome px-2 py-1 transition cursor-pointer ${r.outcome === 'win' ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-slate-900 text-slate-400 hover:text-white'}" data-id="${r.id}" data-val="win">得分</button>
+                <button type="button" class="btn-outcome px-2 py-1 transition cursor-pointer ${r.outcome === 'loss' ? 'bg-rose-500 text-white font-bold' : 'bg-slate-900 text-slate-400 hover:text-white'}" data-id="${r.id}" data-val="loss">失分</button>
+              </div>
+            </td>
+            <td class="px-3 py-2">
+              <input type="text" class="rally-note-input w-40 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-500" data-id="${r.id}" value="${(r.note || '').replace(/"/g, '&quot;')}" />
+            </td>
+            <td class="px-3 py-2 text-right">
+              <button type="button" class="btn-delete-rally p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer" data-id="${r.id}" title="刪除此回合">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+              </button>
+            </td>
+          </tr>
+        `).join('');
+        lucide.createIcons();
+      }
+
+      function generateReportText(m) {
+        const styleText = el.selectStyle.options[el.selectStyle.selectedIndex]?.text || '右手橫拍兩面反膠';
+        const lines = [
+          `# 桌球影片自動分析與賽後檢討報告`,
+          `- **分析影片**：${state.videoName}`,
+          `- **影片長度**：${formatTime(state.duration)}`,
+          `- **打法設定**：${styleText}`,
+          `- **總偵測回合**：${m.total} 回合（平均 ${m.avgStrokes.toFixed(1)} 板/回合，最高球速約 ${m.peakSpeed} km/h）`,
+          `- **綜合戰績**：${m.wins} 得分 / ${m.losses} 失分（得分率 ${m.decided ? m.winRate + '%' : '待標記'}）`,
+          ``,
+          `## 三段式技術統計`,
+          `| 技術階段 | 回合數 | 使用率 | 得分率 | 參考標準 |`,
+          `| :--- | :---: | :---: | :---: | :---: |`,
+          `| 發球搶攻段 (1、3板) | ${m.phases.serve.count} | ${m.phases.serve.useRate}% | ${m.phases.serve.decided ? m.phases.serve.winRate + '%' : '--'} | ≥ 65% |`,
+          `| 接發球搶攻段 (2、4板) | ${m.phases.receive.count} | ${m.phases.receive.useRate}% | ${m.phases.receive.decided ? m.phases.receive.winRate + '%' : '--'} | ≥ 50% |`,
+          `| 相持段 (5板及以上) | ${m.phases.rally.count} | ${m.phases.rally.useRate}% | ${m.phases.rally.decided ? m.phases.rally.winRate + '%' : '--'} | ≥ 50% |`,
+          ``,
+          `## 關鍵回合紀錄`,
+          ...state.rallies.map(r => {
+            const res = r.outcome === 'win' ? '得分' : r.outcome === 'loss' ? '失分' : '未標記';
+            return `- [${formatTime(r.start)}] 回合 #${r.id}｜${PHASE_META[r.phase].label}｜${r.strokes}板 (${r.peakSpeed} km/h)｜${r.zone}｜${r.skill}｜**${res}** — ${r.note || ''}`;
+          }),
+          ``,
+          `## 下次訓練重點`,
+          `1. 針對得分率低於基準的技術階段，安排定點與不定點多球銜接練習。`,
+          `2. 檢視失分回合的落點與還原速度，修正擊球節奏與重心轉換。`
+        ];
+        el.reportTextarea.value = lines.join('\n');
+      }
+
+      // ==========================================
+      // 9. EXPORT HELPERS
+      // ==========================================
+      function downloadFile(filename, content, mime) {
+        const blob = new Blob([content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 500);
+      }
+
+      function exportCSV() {
+        const headers = ['回合編號', '開始時間(s)', '結束時間(s)', '板數', '最高球速(km/h)', '平均球速(km/h)', '三段分類', '落點', '技術', '得失分', '備註'];
+        const rows = state.rallies.map(r => [
+          r.id, r.start, r.end, r.strokes, r.peakSpeed, r.avgSpeed,
+          PHASE_META[r.phase].label, r.zone, r.skill,
+          r.outcome === 'win' ? '得分' : r.outcome === 'loss' ? '失分' : '未標記',
+          `"${(r.note || '').replace(/"/g, '""')}"`
+        ]);
+        const csv = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+        downloadFile('table_tennis_analysis.csv', csv, 'text/csv;charset=utf-8;');
+        showToast('已下載 CSV 技術統計表', 'success');
+      }
+
+      function exportMarkdown() {
+        downloadFile('table_tennis_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
+        showToast('已下載 Markdown 賽後檢討報告', 'success');
+      }
+
+      // ==========================================
+      // 10. EVENT LISTENERS
+      // ==========================================
+      function bindEvents() {
+        // Upload & Drag/Drop
+        el.btnUpload.addEventListener('click', () => el.videoInput.click());
+        el.videoInput.addEventListener('change', (e) => {
+          if (e.target.files && e.target.files[0]) handleVideoFile(e.target.files[0]);
+          e.target.value = '';
+        });
+
+        ['dragenter', 'dragover'].forEach(evt => {
+          el.dropzone.addEventListener(evt, (e) => {
+            e.preventDefault();
+            el.dropzone.classList.add('drop-active');
+          });
+        });
+        ['dragleave', 'drop'].forEach(evt => {
+          el.dropzone.addEventListener(evt, (e) => {
+            e.preventDefault();
+            el.dropzone.classList.remove('drop-active');
+          });
+        });
+        el.dropzone.addEventListener('drop', (e) => {
+          const file = e.dataTransfer?.files?.[0];
+          if (file) handleVideoFile(file);
+        });
+
+        // Demo / Analyze / Cancel / Quick Export
+        el.btnLoadDemo.addEventListener('click', loadDemoMode);
+        el.btnAnalyze.addEventListener('click', runRealVideoAnalysis);
+        el.btnCancelAnalysis.addEventListener('click', () => { state.cancelAnalysis = true; });
+        el.btnExportQuick.addEventListener('click', () => {
+          switchTab('report');
+          exportMarkdown();
+        });
+
+        // Playback Controls
+        el.btnPlayPause.addEventListener('click', () => state.isPlaying ? stopPlayback() : startPlayback());
+        el.btnStepBack.addEventListener('click', () => { stopPlayback(); jumpToTime(state.currentTime - 1 / 30); });
+        el.btnStepFwd.addEventListener('click', () => { stopPlayback(); jumpToTime(state.currentTime + 1 / 30); });
+        el.btnSkipBack.addEventListener('click', () => jumpToTime(state.currentTime - 3));
+        el.btnSkipFwd.addEventListener('click', () => jumpToTime(state.currentTime + 3));
+
+        // Playback Speed buttons
+        document.querySelectorAll('.speed-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const spd = parseFloat(btn.dataset.speed);
+            state.playbackRate = spd;
+            if (state.mode === 'video') el.video.playbackRate = spd;
+            document.querySelectorAll('.speed-btn').forEach(b => {
+              b.className = 'speed-btn px-2 py-1 rounded-md text-slate-400 hover:text-white transition';
+            });
+            btn.className = 'speed-btn px-2 py-1 rounded-md bg-slate-800 text-cyan-300 font-semibold transition';
+          });
+        });
+
+        // Timeline Scrubbing
+        el.timelineTrack.addEventListener('click', (e) => {
+          const rect = el.timelineTrack.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          jumpToTime(ratio * state.duration);
+        });
+
+        // Quick Manual Rally Tag
+        el.btnQuickTag.addEventListener('click', () => {
+          const t = +state.currentTime.toFixed(1);
+          const nextId = state.rallies.length ? Math.max(...state.rallies.map(r => r.id)) + 1 : 1;
+          state.rallies.push({
+            id: nextId,
+            start: t,
+            end: +Math.min(state.duration, t + 2.5).toFixed(1),
+            strokes: 3,
+            peakSpeed: 65,
+            avgSpeed: 52,
+            phase: 'serve',
+            zone: '正手長',
+            skill: '正手拉弧圈',
+            outcome: 'win',
+            note: '手動標記回合'
+          });
+          state.rallies.sort((a, b) => a.start - b.start);
+          renderAllAnalytics();
+          showToast(`已在 ${formatTime(t)} 新增回合標記 #${nextId}`, 'success');
+        });
+
+        // ROI Calibration Drag
+        el.btnCalibrateRoi.addEventListener('click', () => {
+          state.isEditingRoi = true;
+          el.roiEditBanner.classList.remove('hidden');
+          el.overlayCanvas.classList.remove('pointer-events-none');
+          el.overlayCanvas.classList.add('cursor-crosshair');
+          renderCurrentFrame();
+        });
+        el.btnRoiDone.addEventListener('click', () => {
+          state.isEditingRoi = false;
+          el.roiEditBanner.classList.add('hidden');
+          el.overlayCanvas.classList.add('pointer-events-none');
+          el.overlayCanvas.classList.remove('cursor-crosshair');
+          renderCurrentFrame();
+          showToast('球桌校正區域已更新，點擊「開始自動分析」即可套用', 'success');
+        });
+
+        el.overlayCanvas.addEventListener('pointerdown', (e) => {
+          if (!state.isEditingRoi) return;
+          const rect = el.overlayCanvas.getBoundingClientRect();
+          state.roiDragStart = {
+            x: (e.clientX - rect.left) / rect.width,
+            y: (e.clientY - rect.top) / rect.height
+          };
+        });
+        el.overlayCanvas.addEventListener('pointermove', (e) => {
+          if (!state.isEditingRoi || !state.roiDragStart) return;
+          const rect = el.overlayCanvas.getBoundingClientRect();
+          const cx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const cy = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          state.roi = {
+            x: Math.min(state.roiDragStart.x, cx),
+            y: Math.min(state.roiDragStart.y, cy),
+            w: Math.max(0.15, Math.abs(cx - state.roiDragStart.x)),
+            h: Math.max(0.15, Math.abs(cy - state.roiDragStart.y))
+          };
+          renderCurrentFrame();
+        });
+        window.addEventListener('pointerup', () => { state.roiDragStart = null; });
+
+        // Settings Inputs
+        el.selectStyle.addEventListener('change', () => {
+          state.settings.style = el.selectStyle.value;
+          generateReportText(computeMetrics());
+        });
+        el.selectBallColor.addEventListener('change', () => { state.settings.ballColor = el.selectBallColor.value; });
+        el.inputSensitivity.addEventListener('input', () => {
+          state.settings.sensitivity = Number(el.inputSensitivity.value);
+          el.valSensitivity.textContent = `${state.settings.sensitivity}%`;
+        });
+        el.inputFps.addEventListener('input', () => {
+          state.settings.fps = Number(el.inputFps.value);
+          el.valFps.textContent = `${state.settings.fps} fps`;
+        });
+        el.toggleTrajectory.addEventListener('change', () => { state.settings.showTrajectory = el.toggleTrajectory.checked; renderCurrentFrame(); });
+        el.toggleGrid.addEventListener('change', () => { state.settings.showGrid = el.toggleGrid.checked; renderCurrentFrame(); });
+        el.toggleMotion.addEventListener('change', () => { state.settings.showMotion = el.toggleMotion.checked; renderCurrentFrame(); });
+        el.toggleLabels.addEventListener('change', () => { state.settings.showLabels = el.toggleLabels.checked; renderCurrentFrame(); });
+
+        // Tabs
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+          btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+        });
+
+        // Filters
+        el.heatmapFilter.addEventListener('change', renderHeatmap);
+        el.filterPhase.addEventListener('change', renderRallyTable);
+        el.filterOutcome.addEventListener('change', renderRallyTable);
+
+        // Delegated Rally Table Events
+        el.rallyTableBody.addEventListener('click', (e) => {
+          const jumpBtn = e.target.closest('.btn-jump-rally');
+          if (jumpBtn) {
+            jumpToTime(parseFloat(jumpBtn.dataset.time));
+            return;
+          }
+          const outBtn = e.target.closest('.btn-outcome');
+          if (outBtn) {
+            const id = Number(outBtn.dataset.id);
+            const r = state.rallies.find(x => x.id === id);
+            if (r) {
+              r.outcome = r.outcome === outBtn.dataset.val ? 'unknown' : outBtn.dataset.val;
+              renderAllAnalytics();
+            }
+            return;
+          }
+          const delBtn = e.target.closest('.btn-delete-rally');
+          if (delBtn) {
+            const id = Number(delBtn.dataset.id);
+            state.rallies = state.rallies.filter(x => x.id !== id);
+            renderAllAnalytics();
+            showToast(`已刪除回合 #${id}`, 'info');
+          }
+        });
+
+        el.rallyTableBody.addEventListener('change', (e) => {
+          const id = Number(e.target.dataset.id);
+          const r = state.rallies.find(x => x.id === id);
+          if (!r) return;
+          if (e.target.classList.contains('rally-phase-sel')) r.phase = e.target.value;
+          else if (e.target.classList.contains('rally-zone-sel')) r.zone = e.target.value;
+          else if (e.target.classList.contains('rally-skill-sel')) r.skill = e.target.value;
+          else if (e.target.classList.contains('rally-note-input')) r.note = e.target.value;
+          renderAllAnalytics();
+        });
+
+        // Report Actions
+        el.btnRegenerateReport.addEventListener('click', () => {
+          generateReportText(computeMetrics());
+          showToast('已根據最新數據重新生成檢討報告', 'success');
+        });
+        el.btnCopyReport.addEventListener('click', () => {
+          const text = el.reportTextarea.value;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => showToast('已複製檢討筆記到剪貼簿', 'success')).catch(() => fallbackCopy(text));
+          } else {
+            fallbackCopy(text);
+          }
+        });
+        el.btnDownloadMd.addEventListener('click', exportMarkdown);
+        el.btnDownloadCsv.addEventListener('click', exportCSV);
+
+        // Keyboard Shortcuts
+        window.addEventListener('keydown', (e) => {
+          if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+          if (e.code === 'Space') {
+            e.preventDefault();
+            state.isPlaying ? stopPlayback() : startPlayback();
+          } else if (e.code === 'ArrowLeft') {
+            e.preventDefault();
+            stopPlayback();
+            jumpToTime(state.currentTime - 1 / 30);
+          } else if (e.code === 'ArrowRight') {
+            e.preventDefault();
+            stopPlayback();
+            jumpToTime(state.currentTime + 1 / 30);
+          }
+        });
+
+        window.addEventListener('resize', () => {
+          syncStageCanvasSizes();
+          renderCurrentFrame();
+        });
+      }
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          showToast('已複製檢討筆記到剪貼簿', 'success');
+        } catch (err) {
+          showToast('複製失敗，請手動選取文字複製', 'error');
+        }
+        ta.remove();
+      }
+
+      function switchTab(tabName) {
+        document.querySelectorAll('.tab-btn').forEach(b => {
+          const active = b.dataset.tab === tabName;
+          b.classList.toggle('active', active);
+          b.classList.toggle('text-slate-400', !active);
+        });
+        document.querySelectorAll('.tab-panel').forEach(p => {
+          p.classList.toggle('hidden', p.id !== `tab-${tabName}`);
+        });
+        if (tabName === 'heatmap') {
+          renderHeatmap();
+          if (state.charts.energy) state.charts.energy.resize();
+          if (state.charts.strokes) state.charts.strokes.resize();
+        } else if (tabName === 'three-phase') {
+          if (state.charts.threePhase) state.charts.threePhase.resize();
+        }
+      }
+
+      // ==========================================
+      // 11. INIT
+      // ==========================================
+      window.addEventListener('DOMContentLoaded', () => {
+        lucide.createIcons();
+        bindEvents();
+        loadDemoMode();
+      });
+    })();
+  </script>
+</body>
+</html>

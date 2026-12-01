@@ -1,0 +1,90 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for SpinLab Pro 2.0 — Windows x64 Single-File Standalone EXE."""
+
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+ROOT = Path(SPECPATH).parent
+
+datas = [
+    (str(ROOT / "frontend"), "frontend"),
+    (str(ROOT / "assets"), "assets"),
+    (str(ROOT / "backend"), "backend"),
+]
+binaries = []
+hiddenimports = [
+    "main",
+    "analyzer",
+    "scoreboard_ocr",
+    "replay_detector",
+    "wtt_catalog",
+    "demo_generator",
+    "paths",
+    "uvicorn.logging",
+    "uvicorn.loops",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols",
+    "uvicorn.protocols.http",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan",
+    "uvicorn.lifespan.on",
+    "python_multipart",
+    "multipart",
+    "cv2",
+    "scipy.ndimage",
+    "scipy.signal",
+    "clr_loader",
+    "pythonnet",
+]
+
+bin_dir = ROOT / "bin"
+for exe_name in ("ffmpeg.exe", "ffprobe.exe"):
+    p = bin_dir / exe_name
+    if p.exists():
+        binaries.append((str(p), "bin"))
+
+for pkg in ("rapidocr_onnxruntime", "onnxruntime", "yt_dlp", "webview"):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+
+hiddenimports += collect_submodules("uvicorn")
+hiddenimports += collect_submodules("fastapi")
+hiddenimports += collect_submodules("starlette")
+
+icon_path = ROOT / "assets" / "SpinLabPro2.ico"
+
+a = Analysis(
+    [str(ROOT / "desktop_app.py")],
+    pathex=[str(ROOT), str(ROOT / "backend")],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=["tkinter", "matplotlib", "pytest", "IPython"],
+    noarchive=False,
+    optimize=0,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="SpinLabPro2-Single",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    icon=str(icon_path) if icon_path.exists() else None,
+)

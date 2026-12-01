@@ -22,8 +22,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
+from pose_racket_tracker import analyze_pose_and_racket_for_rallies
 from replay_detector import (
     analyze_camera_angles_and_shots,
+    assign_shot_cut_categories,
     classify_segment_live_vs_replay,
     compute_optical_flow_kinematics,
     extract_frame_signature,
@@ -35,6 +38,7 @@ from scoreboard_ocr import (
     read_scoreboard_frame,
     stabilize_score_timeline,
 )
+from video_cutter import build_categorized_angle_videos, map_raw_to_clean_time
 from wtt_catalog import find_curated_by_id, parse_players_from_title
 
 ZONES = ["正手短", "中路短", "反手短", "正手長", "中路長", "反手長"]
@@ -236,9 +240,9 @@ def _build_rallies_and_replays_from_analysis(
                 return True
         return False
 
-    # 1. Explicit non-main diagonal / replay shots (potential slow-mo replays)
+    # 1. Explicit non-main diagonal / oblique shots (evaluated by 6-signal AI to separate REPLAY vs live oblique)
     for sh in shots:
-        if sh["angle"] == "diagonal_replay_angle" and sh["duration"] >= 1.2:
+        if sh["angle"] in ("oblique_side", "diagonal_replay_angle") and sh["duration"] >= 1.2:
             candidates.append(
                 {
                     "start": sh["start"],
@@ -356,7 +360,7 @@ def _build_rallies_and_replays_from_analysis(
             explicit_replay_frames=explicit_replay_ts,
             has_wipe_neighbor=bool(cand.get("near_wipe")),
         )
-        if verdict["classification"] == "closeup_break":
+        if verdict["classification"] in ("closeup_break", "serve_eye_level", "camera_pan", "oblique_side"):
             continue
 
         # Compute strokes, speeds, and dominant zone
@@ -548,19 +552,14 @@ def _track_ball_high_fps_for_rallies(
     target_fps: float = 25.0,
     frame_labels: Optional[List[Dict[str, Any]]] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Pass 2 High-FPS (20-25 fps) targeted ball & true table bounce tracker inside verified Live Rallies.
-
-    Uses dual-lag 3-frame temporal differencing (min(|I_t - I_{t-k}|, |I_t - I_{t+k}|) for k in {1, 2})
-    + connected-component small circular bright blob filtering + constant-velocity trajectory linking
-    + vertical velocity reversal (vy: + -> -) table-bounce detection + net-crossing stroke counting.
-    """
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Pass 2 High-FPS (20-25 fps) targeted ball, true table bounce, spin physics, and impact timing tracker."""
     if not rallies:
-        return [], []
+        return [], [], []
 
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
-        return [], []
+        return [], [], []
 
     native_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -571,13 +570,14 @@ def _track_ball_high_fps_for_rallies(
     proc_w = min(640, width)
     proc_h = max(180, int(round(proc_w * (height / max(1, width)))))
 
-    # Expanded air-space search box around the calibrated table ROI so high arcs & paddle hits stay tracked
+    # Expanded air-space search box around the calibrated table ROI:
+    # Generous ABOVE table for high lobs/arcs, tight BELOW table (pad_d=0.08) so white shoes/legs never hijack tracking!
     if orientation == "horizontal_wtt":
-        pad_l, pad_r = 0.26 * table_roi["w"], 0.26 * table_roi["w"]
-        pad_u, pad_d = 0.92 * table_roi["h"], 0.22 * table_roi["h"]
+        pad_l, pad_r = 0.22 * table_roi["w"], 0.22 * table_roi["w"]
+        pad_u, pad_d = 0.92 * table_roi["h"], 0.08 * table_roi["h"]
     else:
-        pad_l, pad_r = 0.18 * table_roi["w"], 0.18 * table_roi["w"]
-        pad_u, pad_d = 0.42 * table_roi["h"], 0.25 * table_roi["h"]
+        pad_l, pad_r = 0.16 * table_roi["w"], 0.16 * table_roi["w"]
+        pad_u, pad_d = 0.42 * table_roi["h"], 0.12 * table_roi["h"]
 
     sx0 = max(0, int(math.floor((table_roi["x"] - pad_l) * proc_w)))
     sx1 = min(proc_w, int(math.ceil((table_roi["x"] + table_roi["w"] + pad_r) * proc_w)))
@@ -585,7 +585,7 @@ def _track_ball_high_fps_for_rallies(
     sy1 = min(proc_h, int(math.ceil((table_roi["y"] + table_roi["h"] + pad_d) * proc_h)))
     if sx1 - sx0 < 20 or sy1 - sy0 < 20:
         cap.release()
-        return [], []
+        return [], [], []
 
     fl_list = frame_labels or []
     fl_ts = [float(f["t"]) for f in fl_list]
@@ -603,6 +603,7 @@ def _track_ball_high_fps_for_rallies(
     diff_thresh = max(10, int(round(14 + (100 - sensitivity) * 0.22)))
     all_tracks: List[Dict[str, Any]] = []
     all_bounces: List[Dict[str, Any]] = []
+    all_impacts: List[Dict[str, Any]] = []
 
     for r_idx, rally in enumerate(rallies):
         win_start = max(0.0, float(rally["start"]) - 0.18)
@@ -655,7 +656,7 @@ def _track_ball_high_fps_for_rallies(
             min_ch = np.minimum(np.minimum(r_ch, g_ch), b_ch)
             sat = max_ch - min_ch
 
-            is_white = (max_ch >= 165) & (sat <= 68)
+            is_white = (max_ch >= 185) & (sat <= 55)
             is_orange = (r_ch >= 175) & (g_ch >= 85) & (g_ch <= 205) & (b_ch <= 115) & ((r_ch.astype(np.int16) - b_ch.astype(np.int16)) >= 55)
             if ball_color == "white":
                 c_mask = is_white
@@ -672,7 +673,7 @@ def _track_ball_high_fps_for_rallies(
                 area = int(stats[k, cv2.CC_STAT_AREA])
                 bw = int(stats[k, cv2.CC_STAT_WIDTH])
                 bh = int(stats[k, cv2.CC_STAT_HEIGHT])
-                if area < 3 or area > 260 or max(bw, bh) > 28:
+                if area < 3 or area > 220 or max(bw, bh) > 26:
                     continue
                 aspect = bw / max(1.0, float(bh))
                 if aspect < 0.28 or aspect > 3.6:
@@ -693,7 +694,7 @@ def _track_ball_high_fps_for_rallies(
                 nx = (sx0 + cx) / proc_w
                 ny = (sy0 + cy) / proc_h
                 rx = (nx - table_roi["x"]) / max(0.05, table_roi["w"])
-                in_table_span = 1.0 if (-0.12 <= rx <= 1.12) else 0.45
+                in_table_span = 1.0 if (-0.08 <= rx <= 1.08) else 0.35
 
                 # Prefer bright, compact, crisp ball-sized blobs (4..90 px ideal at 640x360)
                 size_score = 1.0 if 4 <= area <= 95 else max(0.35, 1.0 - (area - 95) / 220.0)
@@ -852,6 +853,56 @@ def _track_ball_high_fps_for_rallies(
 
             if is_bounce:
                 z = map_point_to_zone(cur["x"], cur["y"], table_roi, orientation)
+                is_short = "短" in z
+                table_side = ("L" if rx < 0.5 else "R") if orientation == "horizontal_wtt" else ("far" if ry < 0.5 else "near")
+
+                # CVPRW 2025 Bounce-Kick Spin Physics:
+                # Topspin kicks forward (|vx_out| / |vx_in| > 1.0) with lower rebound;
+                # Backspin decelerates sharply after bounce (kick_ratio < 0.85) with softer higher pop.
+                kick_ratio: Optional[float] = None
+                restitution = round(abs(vy_out) / max(1e-4, abs(vy_in)), 2)
+                spin_type = "unknown"
+                spin_label = "樣本不足"
+                if orientation == "horizontal_wtt":
+                    if abs(vx_in) > 0.04 * table_roi["w"] and abs(vx_out) > 0.015 * table_roi["w"]:
+                        kick_ratio = round(abs(vx_out) / max(1e-4, abs(vx_in)), 2)
+                else:
+                    spd_in = math.hypot(vx_in, vy_in)
+                    spd_out = math.hypot(vx_out, vy_out)
+                    if spd_in > 0.05:
+                        kick_ratio = round(spd_out / max(1e-4, spd_in), 2)
+
+                if kick_ratio is not None:
+                    if kick_ratio >= 1.05 or (not is_short and kick_ratio >= 0.96 and restitution <= 0.88):
+                        spin_type = "heavy_topspin"
+                        spin_label = "強上旋前衝"
+                    elif kick_ratio <= 0.84 or (is_short and kick_ratio <= 0.94):
+                        spin_type = "backspin_push"
+                        spin_label = "下旋控球"
+                    else:
+                        spin_type = "topspin_drive"
+                        spin_label = "上旋/快帶"
+
+                # Estimate net clearance height (cm) from points crossing center net before this bounce
+                net_clear_cm: Optional[float] = None
+                if orientation == "horizontal_wtt":
+                    net_cands = []
+                    for k in range(max(0, j - 10), j):
+                        pk = linked[k]
+                        if cur["t"] - pk["t"] > 0.45:
+                            continue
+                        rkx = (pk["x"] - table_roi["x"]) / max(0.05, table_roi["w"])
+                        if 0.42 <= rkx <= 0.58:
+                            # Table surface height line at cur bounce y vs ball y over net; ITTF table length 274 cm
+                            dy_above = max(0.0, cur["y"] - pk["y"])
+                            # Perspective vertical pixel-to-cm scale (approx 1.35x horizontal table_w scale)
+                            px_per_cm_y = (table_roi["w"] * (width / max(1.0, height))) / 274.0
+                            cm_val = dy_above / max(1e-5, px_per_cm_y)
+                            if 3.0 <= cm_val <= 75.0:
+                                net_cands.append(cm_val)
+                    if net_cands:
+                        net_clear_cm = round(float(np.mean(net_cands)), 1)
+
                 raw_bounces.append(
                     {
                         "idx": j,
@@ -861,9 +912,16 @@ def _track_ball_high_fps_for_rallies(
                         "rx": round(max(0.0, min(1.0, rx)), 3),
                         "ry": round(max(0.0, min(1.0, ry)), 3),
                         "zone": z,
-                        "isShort": "短" in z,
-                        "side": ("L" if rx < 0.5 else "R") if orientation == "horizontal_wtt" else ("far" if ry < 0.5 else "near"),
+                        "isShort": is_short,
+                        "depth": "short" if is_short else "long",
+                        "side": table_side,
+                        "tableSide": table_side,
                         "speed": cur["speed"],
+                        "spinType": spin_type,
+                        "spinLabel": spin_label,
+                        "kickRatio": kick_ratio,
+                        "restitution": restitution,
+                        "netClearanceCm": net_clear_cm,
                         "impulse": round(vy_in - vy_out, 4),
                         "rallyId": rally["id"],
                     }
@@ -882,6 +940,72 @@ def _track_ball_high_fps_for_rallies(
             linked[b["idx"]]["isBounce"] = True
             b.pop("idx", None)
             b.pop("impulse", None)
+
+        # 3B. Racket-Ball Impact Detection & Contact Timing (Rising / Peak / Falling)
+        rally_impacts: List[Dict[str, Any]] = []
+        for j in range(1, n_pts - 1):
+            cur = linked[j]
+            p_prev = linked[j - 1]
+            p_next = linked[j + 1]
+            dt1 = cur["t"] - p_prev["t"]
+            dt2 = p_next["t"] - cur["t"]
+            if dt1 <= 0.015 or dt1 > 0.16 or dt2 <= 0.015 or dt2 > 0.16:
+                continue
+            vx1 = (cur["x"] - p_prev["x"]) / dt1
+            vx2 = (p_next["x"] - cur["x"]) / dt2
+            vy1 = (cur["y"] - p_prev["y"]) / dt1
+            vy2 = (p_next["y"] - cur["y"]) / dt2
+
+            if orientation == "horizontal_wtt":
+                is_reversal = (vx1 * vx2 < -0.02 * (table_roi["w"] ** 2)) and (abs(vx1) > 0.06 * table_roi["w"] or abs(vx2) > 0.06 * table_roi["w"])
+                p_side = "A" if ((cur["x"] - table_roi["x"]) / max(0.05, table_roi["w"])) < 0.5 else "B"
+            else:
+                is_reversal = (vy1 * vy2 < -0.02 * (table_roi["h"] ** 2)) and (abs(vy1) > 0.05 * table_roi["h"] or abs(vy2) > 0.05 * table_roi["h"])
+                p_side = "A" if ((cur["y"] - table_roi["y"]) / max(0.05, table_roi["h"])) >= 0.5 else "B"
+
+            if not is_reversal:
+                continue
+            if rally_impacts and (cur["t"] - rally_impacts[-1]["t"]) < 0.22:
+                continue
+
+            # Find preceding bounce on the same half to classify contact timing (Rising / Peak / Falling)
+            timing = "peak"
+            timing_label = "高點期"
+            after_bounce_dt: Optional[float] = None
+            prev_b = None
+            for b in reversed(rally_bounces):
+                if 0.04 <= (cur["t"] - b["t"]) <= 0.72:
+                    prev_b = b
+                    break
+            if prev_b is not None:
+                after_bounce_dt = round(cur["t"] - prev_b["t"], 3)
+                if vy1 < -0.045 * table_roi["h"] or after_bounce_dt <= 0.16:
+                    timing = "rising"
+                    timing_label = "上升期"
+                elif vy1 > 0.045 * table_roi["h"] or after_bounce_dt >= 0.34:
+                    timing = "falling"
+                    timing_label = "下降期"
+                else:
+                    timing = "peak"
+                    timing_label = "高點期"
+            else:
+                timing = "serve_or_early"
+                timing_label = "發球/迎前"
+
+            linked[j]["isImpact"] = True
+            rally_impacts.append(
+                {
+                    "t": cur["t"],
+                    "x": cur["x"],
+                    "y": cur["y"],
+                    "rallyId": rally["id"],
+                    "playerSide": p_side,
+                    "timing": timing,
+                    "timingLabel": timing_label,
+                    "afterBounceDt": after_bounce_dt,
+                    "outSpeedKmh": round(p_next.get("speed", 0.0), 1),
+                }
+            )
 
         # 4. True Stroke Counting via Net Crossings (with hysteresis & continuity) & Bounces
         net_crossings = 0
@@ -948,6 +1072,13 @@ def _track_ball_high_fps_for_rallies(
             long_bounces=long_cnt,
         )
 
+        # Dominant spin tag for this rally
+        dom_spin = None
+        if rally_bounces:
+            sp_lbls = [b["spinLabel"] for b in rally_bounces if b.get("spinType") != "unknown"]
+            if sp_lbls:
+                dom_spin = max(set(sp_lbls), key=sp_lbls.count)
+
         rally["strokes"] = measured_strokes
         rally["peakSpeed"] = peak_speed
         rally["avgSpeed"] = avg_speed
@@ -955,6 +1086,8 @@ def _track_ball_high_fps_for_rallies(
         rally["phase"] = phase
         rally["skill"] = skill
         rally["bounces"] = rally_bounces
+        rally["impacts"] = rally_impacts
+        rally["dominantSpin"] = dom_spin
         rally["shortBounces"] = short_cnt
         rally["longBounces"] = long_cnt
         rally["trackingQuality"] = tracking_q
@@ -966,18 +1099,20 @@ def _track_ball_high_fps_for_rallies(
 
         all_tracks.extend(linked)
         all_bounces.extend(rally_bounces)
+        all_impacts.extend(rally_impacts)
 
         if progress_cb:
-            pct = 68 + int(round(((r_idx + 1) / max(1, len(rallies))) * 26))
+            pct = 44 + int(round(((r_idx + 1) / max(1, len(rallies))) * 16))
             progress_cb(
-                min(95, pct),
-                f"Pass 2 高幀率球體彈跳追蹤：回合 #{rally['id']}/{len(rallies)}（偵測 {len(rally_bounces)} 次著台：{short_cnt} 短 / {long_cnt} 長）",
+                min(60, pct),
+                f"Pass 2A 25fps 球體彈跳與旋轉實測：回合 #{rally['id']}/{len(rallies)}（{short_cnt} 短 / {long_cnt} 長）",
             )
 
     cap.release()
     all_tracks.sort(key=lambda x: x["t"])
     all_bounces.sort(key=lambda x: x["t"])
-    return all_tracks, all_bounces
+    all_impacts.sort(key=lambda x: x["t"])
+    return all_tracks, all_bounces, all_impacts
 
 
 def analyze_video_file(
@@ -994,6 +1129,10 @@ def analyze_video_file(
     hint_player_b: Optional[str] = None,
     enable_scoreboard_ocr: bool = True,
     enable_high_fps_tracking: bool = True,
+    enable_pose_tracking: bool = True,
+    auto_cut_fixed_table: bool = True,
+    cuts_dir: Optional[str] = None,
+    cut_id: Optional[str] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Run full 2-Pass HD Multi-Angle Broadcast AI analysis on a local MP4/MOV/WebM video file.
@@ -1198,14 +1337,16 @@ def analyze_video_file(
         explicit_replay_ts=explicit_replay_ts,
         sensitivity=sensitivity,
     )
+    assign_shot_cut_categories(cam_data["shots"], replays)
 
-    # Phase 4 (Pass 2): Targeted 25fps High-Precision Ball & True Bounce Tracking ONLY inside Live Rallies!
+    # Phase 4 (Pass 2A): Targeted 25fps Ball + True Bounce + Spin Physics + Contact Timing inside Live Rallies
     bounce_events: List[Dict[str, Any]] = []
+    impact_events: List[Dict[str, Any]] = []
     data_provenance = "hd_pass1_coarse"
     if enable_high_fps_tracking and rallies:
         if progress_cb:
-            progress_cb(66, f"啟動 Pass 2（25fps 高精度三幀差分球體追蹤與著台短/長球實測，共 {len(rallies)} 回合）...")
-        hf_tracks, bounce_events = _track_ball_high_fps_for_rallies(
+            progress_cb(44, f"啟動 Pass 2A（25fps 高精度三幀差分球體、著台彈跳與旋轉實測，共 {len(rallies)} 回合）...")
+        hf_tracks, bounce_events, impact_events = _track_ball_high_fps_for_rallies(
             video_path=video_path,
             rallies=rallies,
             table_roi=roi,
@@ -1224,20 +1365,106 @@ def analyze_video_file(
                 near = [b["speed"] for b in hf_tracks if abs(b["t"] - pt["t"]) <= 0.25 and b["speed"] > 5]
                 pt["speed"] = round(max(near), 1) if near else 0.0
 
+    # Phase 5 (Pass 2B): Multi-Player RTMO-s ONNX Skeleton + RTMDet-Nano-Hand + Racket Blade & Biomechanics
+    pose_result: Dict[str, Any] = {
+        "enabled": False,
+        "poseTimeline": [],
+        "playerBiomechanics": {},
+    }
+    if enable_pose_tracking and rallies:
+        try:
+            if progress_cb:
+                progress_cb(61, f"啟動 Pass 2B（RTMO-s 雙人骨架 ＋ 手部 ＋ 球拍軌跡與生物力學實測）...")
+            pose_result = analyze_pose_and_racket_for_rallies(
+                video_path=video_path,
+                rallies=rallies,
+                table_roi=roi,
+                orientation=resolved_orientation,
+                frame_labels=cam_data["frame_labels"],
+                ball_impacts_hint=impact_events,
+                target_fps=8.0,
+                max_pose_frames=150,
+                progress_cb=progress_cb,
+            )
+            if pose_result.get("enabled") and data_provenance == "hd_25fps_ball_tracking":
+                data_provenance = "hd_25fps_pose_racket_measured"
+        except Exception as pose_exc:
+            pose_result = {
+                "enabled": False,
+                "reason": f"骨架追蹤降級跳過：{str(pose_exc)[:120]}",
+                "poseTimeline": [],
+                "playerBiomechanics": {},
+            }
+
+    # Phase 6: Auto-Cut & Merge Categorized Multi-Angle MP4 Tracks (Fixed Table, Serve Eye-Level, Oblique, Replay, Pan, Close-Up)
+    clean_cut: Optional[Dict[str, Any]] = None
+    eff_total_dur = round(video_duration or (timestamps[-1] if timestamps else 0.0), 2)
+    if auto_cut_fixed_table and cuts_dir and (rallies or cam_data["shots"]):
+        try:
+            clean_cut = build_categorized_angle_videos(
+                video_path=video_path,
+                rallies=rallies,
+                replays=replays,
+                camera_segments=cam_data["shots"],
+                raw_duration=eff_total_dur,
+                output_dir=cuts_dir,
+                cut_id=cut_id,
+                progress_cb=progress_cb,
+            )
+            if clean_cut and clean_cut.get("segments"):
+                segs = clean_cut["segments"]
+                for r in rallies:
+                    cs = map_raw_to_clean_time(float(r["start"]), segs)
+                    ce = map_raw_to_clean_time(float(r["end"]), segs)
+                    r["cleanStart"] = cs
+                    r["cleanEnd"] = ce
+                    r["clipDownloadUrl"] = f"/api/cuts/{clean_cut['cutId']}/rally/{r['id']}/download"
+        except Exception:
+            clean_cut = None
+
+    # Phase 7: Pro Tactical Analytics + AI Strategic & Playstyle Coaching Playbook
+    if progress_cb:
+        progress_cb(94, "正在產出專業三段基準、線路矩陣與 AI 戰略教練室建議...")
+    players_meta = {
+        "A": score_data["player_a"],
+        "B": score_data["player_b"],
+        "playerA": score_data["player_a"],
+        "playerB": score_data["player_b"],
+    }
+    tactical_analytics = compute_tactical_analytics(
+        rallies=rallies,
+        bounces=bounce_events,
+        impacts=impact_events,
+        pose_biomech=pose_result.get("playerBiomechanics"),
+    )
+    coaching_playbook = generate_coaching_playbook(
+        players=players_meta,
+        rallies=rallies,
+        tactical=tactical_analytics,
+        pose_result=pose_result,
+        data_provenance=data_provenance,
+    )
+
     short_total = sum(1 for b in bounce_events if b["isShort"])
     long_total = sum(1 for b in bounce_events if not b["isShort"])
     if progress_cb:
+        cat_cnt = clean_cut.get("activeCategoryCount", 1) if clean_cut else 0
+        cut_msg = (
+            f"、已分門別類切割合併 {cat_cnt} 種視角 MP4（固定球桌 {clean_cut['cleanDuration']}s）"
+            if clean_cut
+            else ""
+        )
         progress_cb(
             100,
-            f"分析完成！識別 {len(rallies)} 個實戰回合、過濾 {len(replays)} 段重播，實測 {len(bounce_events)} 次著台落點（{short_total} 短球 / {long_total} 長球）。",
+            f"分析完成！識別 {len(rallies)} 個實戰回合、過濾 {len(replays)} 段重播，實測 {len(bounce_events)} 次著台落點（{short_total} 短 / {long_total} 長）{cut_msg}。",
         )
 
     return {
         "analysisMode": "hd_broadcast_ai",
-        "analysisLabel": "HD 轉播計分板 OCR + AI 重播過濾 + 25fps 球體彈跳追蹤",
+        "analysisLabel": "HD 計分板 OCR + 重播過濾 + 25fps 球體彈跳 + RTMO-s 骨架/手/球拍 + AI 戰略教練",
         "dataProvenance": data_provenance,
         "tableOrientation": resolved_orientation,
-        "duration": round(video_duration or (timestamps[-1] if timestamps else 0.0), 2),
+        "duration": eff_total_dur,
         "resolution": [width, height],
         "analyzedRange": [round(eff_start, 1), round(eff_end, 1)],
         "players": {
@@ -1254,7 +1481,12 @@ def analyze_video_file(
         "rallies": rallies,
         "replays": replays,
         "bounceEvents": bounce_events,
+        "impactEvents": impact_events,
         "bounceSummary": {"total": len(bounce_events), "short": short_total, "long": long_total},
+        "poseTracking": pose_result,
+        "cleanCut": clean_cut,
+        "tacticalAnalytics": tactical_analytics,
+        "coachingPlaybook": coaching_playbook,
         "energySeries": energy_series,
         "ballTracks": ball_tracks,
     }
@@ -1481,7 +1713,7 @@ def analyze_youtube_storyboard(
             vis_chg = float(np.mean(np.abs(frame_sigs[i]["gray_small"].astype(np.float32) - frame_sigs[i - 1]["gray_small"].astype(np.float32))))
         if fl["angle"] == "main_broadcast":
             e = round(min(100.0, 22.0 + hm * 55.0 + min(23.0, vis_chg * 0.6)), 1)
-        elif fl["angle"] == "diagonal_replay_angle":
+        elif fl["angle"] in ("oblique_side", "diagonal_replay_angle", "serve_eye_level"):
             e = round(min(100.0, 15.0 + hm * 35.0), 1)
         else:
             e = round(min(40.0, 6.0 + hm * 12.0), 1)
@@ -1503,10 +1735,10 @@ def analyze_youtube_storyboard(
             has_wipe_neighbor=sh["near_wipe"],
         )
 
-        if sh["angle"] == "closeup_break" or sh["angle"] == "transition_wipe" or verdict["classification"] == "closeup_break":
+        if sh["angle"] in ("closeup_break", "transition_wipe", "serve_eye_level", "camera_pan") or verdict["classification"] in ("closeup_break", "serve_eye_level", "camera_pan"):
             continue
 
-        if verdict["is_replay"] or sh["angle"] == "diagonal_replay_angle":
+        if verdict["is_replay"] or (sh["angle"] in ("oblique_side", "diagonal_replay_angle") and (sh["hud_rate"] < 0.45 or sh["near_wipe"])):
             replays.append(
                 {
                     "id": replay_id,
@@ -1519,11 +1751,13 @@ def analyze_youtube_storyboard(
                     "camera_angle": sh["angle_zh"],
                     "hud_rate": sh["hud_rate"],
                     "slowmo_signal": sh["slowmo_score"],
-                    "reasons": verdict["reasons"] or ["斜角/低角重播專用機位"],
+                    "reasons": verdict["reasons"] or ["斜面／斜角重播專用機位"],
                     "excluded": True,
                 }
             )
             replay_id += 1
+            continue
+        if sh["angle"] in ("oblique_side", "diagonal_replay_angle"):
             continue
 
         # Main Broadcast live segment — if long continuous main shot (>18s), subdivide into distinct windows
@@ -1582,9 +1816,19 @@ def analyze_youtube_storyboard(
     if progress_cb:
         progress_cb(100, f"YouTube 3 秒快掃完成！識別 {len(rallies)} 個主機位段、排除 {len(replays)} 段重播（球速/短長球需按 HD 下載實測）。")
 
+    yt_players = {"A": meta["player_a"], "B": meta["player_b"], "playerA": meta["player_a"], "playerB": meta["player_b"]}
+    yt_tactical = compute_tactical_analytics(rallies=rallies, bounces=[], impacts=[], pose_biomech=None)
+    yt_coaching = generate_coaching_playbook(
+        players=yt_players,
+        rallies=rallies,
+        tactical=yt_tactical,
+        pose_result=None,
+        data_provenance="prescan_camera_only",
+    )
+
     return {
         "analysisMode": "youtube_storyboard_ai",
-        "analysisLabel": "YouTube 3 秒快掃（實測：鏡頭與重播過濾｜球速與落點需 HD 下載實測）",
+        "analysisLabel": "YouTube 3 秒快掃（實測：鏡頭與重播過濾｜球速、骨架與戰略建議需 HD 下載實測）",
         "dataProvenance": "prescan_camera_only",
         "tableOrientation": "horizontal_wtt",
         "youtube": {
@@ -1611,7 +1855,12 @@ def analyze_youtube_storyboard(
         "rallies": rallies,
         "replays": replays,
         "bounceEvents": [],
+        "impactEvents": [],
         "bounceSummary": {"total": 0, "short": 0, "long": 0},
+        "poseTracking": {"enabled": False, "poseTimeline": [], "playerBiomechanics": {}},
+        "cleanCut": None,
+        "tacticalAnalytics": yt_tactical,
+        "coachingPlaybook": yt_coaching,
         "energySeries": energy_series,
         "ballTracks": [],
         "sampledFrames": len(frames),
@@ -1756,6 +2005,16 @@ class LiveScanSession:
             explicit_replay_ts=self.explicit_replay_ts,
         )
 
+        ls_players = {"A": score_data["player_a"], "B": score_data["player_b"], "playerA": score_data["player_a"], "playerB": score_data["player_b"]}
+        ls_tactical = compute_tactical_analytics(rallies=rallies, bounces=[], impacts=[], pose_biomech=None)
+        ls_coaching = generate_coaching_playbook(
+            players=ls_players,
+            rallies=rallies,
+            tactical=ls_tactical,
+            pose_result=None,
+            data_provenance="live_hd_ocr_ai",
+        )
+
         return {
             "analysisMode": "live_hd_ocr_ai",
             "analysisLabel": "YouTube HD 即時截圖 OCR + AI 重播過濾",
@@ -1772,7 +2031,12 @@ class LiveScanSession:
             "rallies": rallies,
             "replays": replays,
             "bounceEvents": [],
+            "impactEvents": [],
             "bounceSummary": {"total": 0, "short": 0, "long": 0},
+            "poseTracking": {"enabled": False, "poseTimeline": [], "playerBiomechanics": {}},
+            "cleanCut": None,
+            "tacticalAnalytics": ls_tactical,
+            "coachingPlaybook": ls_coaching,
             "energySeries": energies,
             "ballTracks": self.ball_tracks,
             "sampledFrames": len(ts),

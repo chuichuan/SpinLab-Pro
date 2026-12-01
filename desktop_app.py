@@ -1,9 +1,9 @@
-"""SpinLab Pro 2.0 — Standalone Windows Desktop Application Launcher.
+"""SpinLab Pro 3.0 — Standalone Windows Desktop Application Launcher.
 
-Starts the embedded FastAPI + RapidOCR + OpenCV + yt-dlp server on a free local port
-and opens a native Windows Edge WebView2 window (falling back to the default browser
-if WebView2 is unavailable). Also provides `--self-test` for automated CI verification
-of frozen PyInstaller executables.
+Starts the embedded FastAPI + RapidOCR + RTMO-s ONNX Pose + RTMDet-Nano-Hand ONNX +
+OpenCV + FFmpeg + yt-dlp server on a free local port and opens a native Windows Edge
+WebView2 window (falling back to the default browser if WebView2 is unavailable).
+Also provides `--self-test` for automated CI verification of frozen PyInstaller EXEs.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-from paths import get_data_dir, is_frozen, setup_bundled_binaries  # noqa: E402
+from paths import get_data_dir, is_frozen, resolve_model_path, setup_bundled_binaries  # noqa: E402
 
 setup_bundled_binaries()
 
@@ -100,7 +100,7 @@ def run_self_test() -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 2.1 Frozen Self-Test ===")
+        log("=== SpinLab Pro 3.0 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -113,7 +113,15 @@ def run_self_test() -> int:
         import cv2
         import numpy as np
         from analyzer import map_point_to_zone
+        from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
+        from pose_racket_tracker import get_hand_detector, get_model_status, get_pose_detector
         from scoreboard_ocr import get_ocr_engine
+        from video_cutter import (
+            compute_categorized_segments,
+            compute_fixed_table_segments,
+            map_clean_to_raw_time,
+            map_raw_to_clean_time,
+        )
 
         # Verify horizontal WTT & vertical club Short/Long mapping
         wtt_roi = {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
@@ -124,6 +132,65 @@ def run_self_test() -> int:
         assert "長" in map_point_to_zone(0.50, 0.26, club_roi, "vertical_club")
         log("Short/Long orientation mapping verified (horizontal_wtt & vertical_club).")
 
+        # 3. Verify bundled offline RTMO-s Pose + RTMDet-Nano-Hand ONNX models
+        model_status = get_model_status()
+        pose_path = resolve_model_path("rtmo-s.onnx")
+        hand_path = resolve_model_path("rtmdet-nano-hand.onnx")
+        log(f"ONNX Models: status={model_status} | pose={pose_path} | hand={hand_path}")
+        assert model_status.get("poseModelReady") is True, f"Bundled rtmo-s.onnx missing: {pose_path}"
+        assert model_status.get("handModelReady") is True, f"Bundled rtmdet-nano-hand.onnx missing: {hand_path}"
+
+        pose_det = get_pose_detector(auto_download=False)
+        hand_det = get_hand_detector(auto_download=False)
+        assert pose_det is not None, "RTMOPoseDetector failed to initialize offline!"
+        assert hand_det is not None, "RTMDetHandDetector failed to initialize offline!"
+
+        blank_frame = np.zeros((360, 640, 3), dtype=np.uint8)
+        boxes, kps, kp_scores = pose_det.detect(blank_frame)
+        hand_boxes = hand_det.detect(blank_frame[:160, :160])
+        log(f"ONNX inference smoke test passed (pose_boxes={len(boxes)}, hand_boxes={len(hand_boxes)}).")
+
+        # 4. Verify 6-Category Multi-Angle Video Cutter segment math & bidirectional time mapping
+        sample_shots = [
+            {"start": 0.0, "end": 8.0, "angle": "main_broadcast", "cutCategory": "fixed_table"},
+            {"start": 8.0, "end": 10.5, "angle": "serve_eye_level", "cutCategory": "serve_eye_level"},
+            {"start": 10.5, "end": 13.0, "angle": "oblique_side", "cutCategory": "oblique_side"},
+            {"start": 13.0, "end": 16.5, "angle": "oblique_side", "cutCategory": "replay_slowmo", "isReplay": True},
+            {"start": 16.5, "end": 18.8, "angle": "camera_pan", "cutCategory": "camera_pan"},
+            {"start": 18.8, "end": 21.0, "angle": "closeup_break", "cutCategory": "closeup_reaction"},
+            {"start": 21.0, "end": 26.0, "angle": "main_broadcast", "cutCategory": "fixed_table"},
+        ]
+        sample_rallies_cut = [
+            {"id": 1, "start": 2.0, "end": 6.0},
+            {"id": 2, "start": 21.5, "end": 25.0},
+        ]
+        segs = compute_fixed_table_segments(sample_rallies_cut, sample_shots, raw_duration=26.0)
+        assert len(segs) == 2, f"Expected 2 fixed_table segments, got {len(segs)}"
+        c_t = map_raw_to_clean_time(22.5, segs)
+        assert c_t is not None and abs(map_clean_to_raw_time(c_t, segs) - 22.5) < 0.05
+        cat_segs = compute_categorized_segments(
+            sample_rallies_cut,
+            [{"id": 1, "start": 13.0, "end": 16.5, "camera_angle": "斜面側拍視角"}],
+            sample_shots,
+            raw_duration=26.0,
+        )
+        for req_cat in ("fixed_table", "serve_eye_level", "oblique_side", "replay_slowmo", "camera_pan", "closeup_reaction"):
+            assert len(cat_segs.get(req_cat) or []) >= 1, f"Missing category segments for {req_cat}"
+        log(f"6-Category Video Cutter segment mapping verified (all 6 categories active).")
+
+        # 5. Verify Tactical Analytics & AI Coaching Engine
+        sample_rallies = [
+            {"id": 1, "start": 1.0, "end": 5.0, "phase": "serve", "outcome": "win", "server": "A", "scoreBefore": "8-8", "strokes": 3, "peakSpeed": 68, "zone": "反手長", "shortBounces": 1, "longBounces": 2, "dominantSpin": "topspin_loop"},
+            {"id": 2, "start": 6.0, "end": 11.0, "phase": "receive", "outcome": "loss", "server": "B", "scoreBefore": "9-8", "strokes": 4, "peakSpeed": 62, "zone": "正手短", "shortBounces": 2, "longBounces": 1, "dominantSpin": "backspin_push"},
+        ]
+        tactical = compute_tactical_analytics(sample_rallies, [], [], None)
+        coach = generate_coaching_playbook({"A": "選手 A", "B": "選手 B"}, sample_rallies, tactical, None, "hd_25fps_pose_racket_measured")
+        assert coach.get("ready") is True, "Coaching engine should be ready for measured provenance"
+        assert len(coach.get("playerProfile", {}).get("radar", [])) == 6, "Coaching radar must have 6 dimensions"
+        assert len(coach.get("matchStrategy", [])) == 4, "Coaching playbook must have 4 strategy cards"
+        log(f"AI Coaching Engine verified (archetype={coach.get('playerProfile', {}).get('archetype')}).")
+
+        # 6. Verify RapidOCR scoreboard reading
         mock = np.zeros((100, 420, 3), dtype=np.uint8)
         mock[:] = (22, 24, 30)
         mock[10:90, 270:335] = (45, 25, 210)
@@ -139,36 +206,38 @@ def run_self_test() -> int:
         assert any("WANG" in t.upper() for t in texts), f"RapidOCR failed to read WANG: {texts}"
         assert "8" in texts, f"RapidOCR failed to read score '8': {texts}"
 
-        # 3. Verify yt_dlp import
+        # 7. Verify yt_dlp import
         import yt_dlp
 
         log(f"yt-dlp version: {yt_dlp.version.__version__}")
 
-        # 4. Verify FastAPI + Uvicorn HTTP endpoints
+        # 8. Verify FastAPI + Uvicorn HTTP endpoints
         port = find_free_port(18765)
         server, _ = start_backend_thread(port)
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "2.1.0"
+        assert health.get("version") == "3.0.0"
         assert health.get("ffmpegAvailable") is True
+        assert health.get("poseModelReady") is True
+        assert health.get("handModelReady") is True
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 2.1" in html, "Frontend HTML missing expected title!"
+            assert "SpinLab Pro 3.0" in html, "Frontend HTML missing expected v3.0 title!"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/wtt/catalog", timeout=5.0) as r:
             cat = json.loads(r.read().decode("utf-8"))
             assert cat.get("count", 0) >= 15, f"Expected >=15 curated WTT matches, got {cat.get('count')}"
         log(f"Frontend & WTT Catalog verified ({cat['count']} matches).")
 
-        # 5. Verify pywebview import on Windows
+        # 9. Verify pywebview import on Windows
         if sys.platform == "win32":
             import webview  # noqa: F401
 
             log("pywebview imported cleanly on Windows.")
 
         server.should_exit = True
-        log("=== ALL SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 3.0 SELF-TESTS PASSED! ===")
         return 0
     except Exception as exc:
         import traceback
@@ -178,7 +247,7 @@ def run_self_test() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 2.1 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 3.0 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--browser", action="store_true", help="Launch in system web browser instead of native window")
     parser.add_argument("--port", type=int, default=8765, help="Preferred localhost port")
@@ -198,10 +267,10 @@ def main() -> int:
             import webview
 
             window = webview.create_window(
-                title="SpinLab Pro 2.1 — AI 多視角桌球與 25fps 球體彈跳分析系統",
+                title="SpinLab Pro 3.0 — AI 固定球桌切割・骨架手拍球追蹤・生物力學與戰略教練系統",
                 url=url,
-                width=1440,
-                height=920,
+                width=1480,
+                height=940,
                 min_size=(1024, 680),
                 background_color="#070b14",
             )

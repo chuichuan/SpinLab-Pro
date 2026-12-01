@@ -1,0 +1,1072 @@
+"""Multi-Player Skeleton (RTMO-s ONNX), Hand (RTMDet-Nano-Hand ONNX),
+Racket Blade & Swing-Arc Tracker, and Table Tennis Biomechanics Engine (SpinLab Pro 3.0).
+
+Zero PyTorch / zero MMCV dependencies — runs purely on onnxruntime + OpenCV + NumPy.
+Models are bundled inside models/ in the Windows EXE or auto-downloaded from the
+Apache 2.0 HuggingFace Tau-J/RTMPose mirror on first dev run.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import os
+import threading
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from paths import get_models_dir, resolve_model_path
+
+# Apache 2.0 ONNX Model Zoo mirrors (OpenMMLab official exports mirrored on HuggingFace)
+MODEL_SPECS: Dict[str, Dict[str, str]] = {
+    "rtmo-s.onnx": {
+        "url": "https://huggingface.co/Tau-J/RTMPose/resolve/main/rtmo/onnx_sdk/rtmo-s_8xb32-600e_body7-640x640-dac2bf74_20231211.zip",
+        "fallback_url": "https://download.openmmlab.com/mmpose/v1/projects/rtmo/onnx_sdk/rtmo-s_8xb32-600e_body7-640x640-dac2bf74_20231211.zip",
+    },
+    "rtmdet-nano-hand.onnx": {
+        "url": "https://huggingface.co/Tau-J/RTMPose/resolve/main/rtmposev1/onnx_sdk/rtmdet_nano_8xb32-300e_hand-267f9c8f.zip",
+        "fallback_url": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmdet_nano_8xb32-300e_hand-267f9c8f.zip",
+    },
+}
+
+# Standard COCO-17 Keypoint indices
+KP_NOSE = 0
+KP_L_SHOULDER = 5
+KP_R_SHOULDER = 6
+KP_L_ELBOW = 7
+KP_R_ELBOW = 8
+KP_L_WRIST = 9
+KP_R_WRIST = 10
+KP_L_HIP = 11
+KP_R_HIP = 12
+KP_L_KNEE = 13
+KP_R_KNEE = 14
+KP_L_ANKLE = 15
+KP_R_ANKLE = 16
+
+_SESSION_LOCK = threading.Lock()
+_POSE_SESSION: Optional["RTMOPoseDetector"] = None
+_HAND_SESSION: Optional["RTMDetHandDetector"] = None
+
+
+def _download_onnx_from_zip(filename: str) -> Optional[Path]:
+    spec = MODEL_SPECS.get(filename)
+    if not spec:
+        return None
+    dest = get_models_dir() / filename
+    if dest.exists() and dest.stat().st_size > 100_000:
+        return dest
+
+    for key in ("url", "fallback_url"):
+        url = spec.get(key)
+        if not url:
+            continue
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "SpinLabPro/3.0"})
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                raw = resp.read()
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                onnx_files = [m for m in zf.namelist() if m.endswith(".onnx")]
+                if not onnx_files:
+                    continue
+                tmp = dest.with_suffix(".tmp")
+                tmp.write_bytes(zf.read(onnx_files[0]))
+                tmp.replace(dest)
+                return dest
+        except Exception:
+            continue
+    return None
+
+
+def ensure_onnx_model(filename: str, auto_download: bool = True) -> Optional[Path]:
+    path = resolve_model_path(filename)
+    if path.exists() and path.stat().st_size > 100_000:
+        return path
+    if auto_download:
+        return _download_onnx_from_zip(filename)
+    return None
+
+
+def get_model_status() -> Dict[str, Any]:
+    pose_p = resolve_model_path("rtmo-s.onnx")
+    hand_p = resolve_model_path("rtmdet-nano-hand.onnx")
+    return {
+        "poseModelReady": pose_p.exists() and pose_p.stat().st_size > 100_000,
+        "handModelReady": hand_p.exists() and hand_p.stat().st_size > 100_000,
+        "poseModelPath": str(pose_p),
+        "handModelPath": str(hand_p),
+    }
+
+
+def _nms_xyxy(boxes: np.ndarray, scores: np.ndarray, iou_thr: float = 0.50) -> List[int]:
+    if len(boxes) == 0:
+        return []
+    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+    order = scores.argsort()[::-1]
+    keep: List[int] = []
+    while order.size > 0:
+        i = int(order[0])
+        keep.append(i)
+        if order.size == 1:
+            break
+        xx1 = np.maximum(x1[i], x1[order[1:]])
+        yy1 = np.maximum(y1[i], y1[order[1:]])
+        xx2 = np.minimum(x2[i], x2[order[1:]])
+        yy2 = np.minimum(y2[i], y2[order[1:]])
+        inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        union = areas[i] + areas[order[1:]] - inter + 1e-6
+        iou = inter / union
+        order = order[1:][iou <= iou_thr]
+    return keep
+
+
+class RTMOPoseDetector:
+    """Pure ONNX Runtime one-stage multi-person 17-keypoint detector (RTMO-s, 640x640)."""
+
+    def __init__(self, onnx_path: str, input_size: int = 640):
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+        opts.inter_op_num_threads = 1
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.sess = ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
+        self.input_name = self.sess.get_inputs()[0].name
+        self.input_size = input_size
+
+    def detect(
+        self, frame_bgr: np.ndarray, score_thr: float = 0.28, nms_thr: float = 0.50
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return (boxes [N, 5], keypoints [N, 17, 2], kpt_scores [N, 17]) in pixel coordinates."""
+        h, w = frame_bgr.shape[:2]
+        sz = self.input_size
+        ratio = min(sz / float(h), sz / float(w))
+        nw, nh = int(w * ratio), int(h * ratio)
+        resized = cv2.resize(frame_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        padded = np.full((sz, sz, 3), 114, dtype=np.uint8)
+        padded[:nh, :nw] = resized
+
+        # RTMO-s ONNX expects BGR float32 in [0, 255] with shape (1, 3, 640, 640)
+        blob = padded.transpose(2, 0, 1)[np.newaxis, ...].astype(np.float32)
+        dets_out, kpts_out = self.sess.run(None, {self.input_name: blob})
+
+        dets = dets_out[0]  # (K, 5) -> x1, y1, x2, y2, score
+        kpts = kpts_out[0]  # (K, 17, 3) -> x, y, score
+        if dets.size == 0:
+            return np.zeros((0, 5)), np.zeros((0, 17, 2)), np.zeros((0, 17))
+
+        boxes = dets[:, :4] / ratio
+        scores = dets[:, 4]
+        valid = scores >= score_thr
+        if not np.any(valid):
+            return np.zeros((0, 5)), np.zeros((0, 17, 2)), np.zeros((0, 17))
+
+        boxes = boxes[valid]
+        scores = scores[valid]
+        kpts = kpts[valid]
+        keep = _nms_xyxy(boxes, scores, iou_thr=nms_thr)
+        if not keep:
+            return np.zeros((0, 5)), np.zeros((0, 17, 2)), np.zeros((0, 17))
+
+        boxes_k = np.concatenate([boxes[keep], scores[keep, np.newaxis]], axis=1)
+        xy_k = kpts[keep, :, :2] / ratio
+        sc_k = kpts[keep, :, 2]
+        return boxes_k, xy_k, sc_k
+
+
+class RTMDetHandDetector:
+    """Pure ONNX Runtime lightweight hand detector (RTMDet-Nano-Hand, 320x320, 3.8 MB)."""
+
+    MEAN = np.array([103.53, 116.28, 123.675], dtype=np.float32)
+    STD = np.array([57.375, 57.12, 58.395], dtype=np.float32)
+
+    def __init__(self, onnx_path: str, input_size: int = 320):
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+        opts.inter_op_num_threads = 1
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.sess = ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
+        self.input_name = self.sess.get_inputs()[0].name
+        self.input_size = input_size
+
+    def detect(self, crop_bgr: np.ndarray, score_thr: float = 0.25) -> np.ndarray:
+        """Return hand boxes [M, 5] (x1, y1, x2, y2, score) in crop pixel coordinates."""
+        if crop_bgr is None or crop_bgr.size == 0:
+            return np.zeros((0, 5), dtype=np.float32)
+        h, w = crop_bgr.shape[:2]
+        if h < 12 or w < 12:
+            return np.zeros((0, 5), dtype=np.float32)
+        sz = self.input_size
+        ratio = min(sz / float(h), sz / float(w))
+        nw, nh = max(1, int(w * ratio)), max(1, int(h * ratio))
+        resized = cv2.resize(crop_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        padded = np.full((sz, sz, 3), 114, dtype=np.uint8)
+        padded[:nh, :nw] = resized
+
+        norm = (padded.astype(np.float32) - self.MEAN) / self.STD
+        blob = norm.transpose(2, 0, 1)[np.newaxis, ...].astype(np.float32)
+        outs = self.sess.run(None, {self.input_name: blob})
+        dets = outs[0][0]  # (M, 5)
+        if dets.size == 0:
+            return np.zeros((0, 5), dtype=np.float32)
+        valid = dets[:, 4] >= score_thr
+        if not np.any(valid):
+            return np.zeros((0, 5), dtype=np.float32)
+        boxes = dets[valid].copy()
+        boxes[:, :4] /= ratio
+        keep = _nms_xyxy(boxes[:, :4], boxes[:, 4], iou_thr=0.45)
+        return boxes[keep]
+
+
+def get_pose_detector(auto_download: bool = True) -> Optional[RTMOPoseDetector]:
+    global _POSE_SESSION
+    with _SESSION_LOCK:
+        if _POSE_SESSION is not None:
+            return _POSE_SESSION
+        p = ensure_onnx_model("rtmo-s.onnx", auto_download=auto_download)
+        if p is None:
+            return None
+        _POSE_SESSION = RTMOPoseDetector(str(p))
+        return _POSE_SESSION
+
+
+def get_hand_detector(auto_download: bool = True) -> Optional[RTMDetHandDetector]:
+    global _HAND_SESSION
+    with _SESSION_LOCK:
+        if _HAND_SESSION is not None:
+            return _HAND_SESSION
+        p = ensure_onnx_model("rtmdet-nano-hand.onnx", auto_download=auto_download)
+        if p is None:
+            return None
+        _HAND_SESSION = RTMDetHandDetector(str(p))
+        return _HAND_SESSION
+
+
+def _joint_angle_deg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> Optional[float]:
+    """Return interior angle ABC in degrees (0..180)."""
+    v1 = a - b
+    v2 = c - b
+    n1 = float(np.linalg.norm(v1))
+    n2 = float(np.linalg.norm(v2))
+    if n1 < 1e-4 or n2 < 1e-4:
+        return None
+    cos_val = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+    return round(math.degrees(math.acos(cos_val)), 1)
+
+
+def _assign_players(
+    boxes: np.ndarray,
+    kpts: np.ndarray,
+    scores: np.ndarray,
+    frame_w: int,
+    frame_h: int,
+    table_roi: Dict[str, float],
+    orientation: str,
+) -> Dict[str, Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+    """Filter spectators/umpires and assign the two active table tennis players to A and B."""
+    result: Dict[str, Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]] = {"A": None, "B": None}
+    if len(boxes) == 0:
+        return result
+
+    tx0 = table_roi["x"] * frame_w
+    ty0 = table_roi["y"] * frame_h
+    tw = table_roi["w"] * frame_w
+    th = table_roi["h"] * frame_h
+    tcx = tx0 + tw * 0.5
+    tcy = ty0 + th * 0.5
+
+    cand_a: List[Tuple[float, int]] = []
+    cand_b: List[Tuple[float, int]] = []
+
+    for i in range(len(boxes)):
+        x1, y1, x2, y2, det_sc = boxes[i]
+        bw = max(1.0, x2 - x1)
+        bh = max(1.0, y2 - y1)
+        cx = 0.5 * (x1 + x2)
+        cy = 0.5 * (y1 + y2)
+
+        # Reject tiny distant audience figures or huge full-screen artifacts
+        if bh < frame_h * 0.09 or bw < frame_w * 0.02:
+            continue
+        if y2 < frame_h * 0.20:  # upper crowd stands
+            continue
+
+        # Require at least 4 reasonably confident upper-body keypoints
+        kp_conf = scores[i]
+        upper_good = int(np.sum(kp_conf[[KP_L_SHOULDER, KP_R_SHOULDER, KP_L_ELBOW, KP_R_ELBOW, KP_L_WRIST, KP_R_WRIST, KP_L_HIP, KP_R_HIP]] >= 0.25))
+        if upper_good < 3:
+            continue
+
+        if orientation == "horizontal_wtt":
+            # Active players stand on left and right sides around table vertical band
+            vert_dist = abs(cy - tcy) / max(1.0, frame_h)
+            if vert_dist > 0.34:
+                continue
+            horiz_dist = abs(cx - tcx) / max(1.0, frame_w)
+            if horiz_dist > 0.48:
+                continue
+            rank = float(det_sc) * 2.0 + (bh / frame_h) * 1.4 - abs(horiz_dist - 0.24) * 1.6 - vert_dist * 1.2
+            if cx < tcx:
+                cand_a.append((rank, i))
+            else:
+                cand_b.append((rank, i))
+        else:
+            # Vertical club view: Player A = Near (bottom half), Player B = Far (top half)
+            horiz_dist = abs(cx - tcx) / max(1.0, frame_w)
+            if horiz_dist > 0.45:
+                continue
+            rank = float(det_sc) * 2.0 + (bh / frame_h) * 1.1 - horiz_dist * 1.4
+            if cy >= tcy:
+                cand_a.append((rank, i))
+            else:
+                cand_b.append((rank, i))
+
+    if cand_a:
+        cand_a.sort(key=lambda x: x[0], reverse=True)
+        idx = cand_a[0][1]
+        result["A"] = (boxes[idx], kpts[idx], scores[idx])
+    if cand_b:
+        cand_b.sort(key=lambda x: x[0], reverse=True)
+        idx = cand_b[0][1]
+        result["B"] = (boxes[idx], kpts[idx], scores[idx])
+
+    return result
+
+
+def _detect_racket_near_wrist(
+    frame_bgr: np.ndarray,
+    prev_gray: Optional[np.ndarray],
+    wrist_px: np.ndarray,
+    elbow_px: np.ndarray,
+    hand_box_px: Optional[np.ndarray],
+    w: int,
+    h: int,
+) -> Dict[str, Any]:
+    """Locate table tennis racket blade center & tilt angle around playing wrist + forearm extension."""
+    forearm = wrist_px - elbow_px
+    f_len = float(np.linalg.norm(forearm))
+    if f_len < 4.0:
+        dir_vec = np.array([1.0, 0.0], dtype=np.float32)
+        f_len = 28.0
+    else:
+        dir_vec = forearm / f_len
+
+    # Anchor search center at hand box center (if detected) shifted slightly along forearm extension
+    if hand_box_px is not None:
+        hx = 0.5 * (hand_box_px[0] + hand_box_px[2])
+        hy = 0.5 * (hand_box_px[1] + hand_box_px[3])
+        base_pt = 0.55 * np.array([hx, hy], dtype=np.float32) + 0.45 * wrist_px
+    else:
+        base_pt = wrist_px
+
+    prior_pt = base_pt + dir_vec * min(34.0, max(12.0, f_len * 0.36))
+    rad = int(max(24, min(62, f_len * 0.72)))
+
+    x0 = max(0, int(prior_pt[0] - rad))
+    y0 = max(0, int(prior_pt[1] - rad))
+    x1 = min(w, int(prior_pt[0] + rad))
+    y1 = min(h, int(prior_pt[1] + rad))
+
+    rx, ry = float(prior_pt[0]), float(prior_pt[1])
+    angle_deg = round(math.degrees(math.atan2(float(dir_vec[1]), float(dir_vec[0]))), 1)
+    blade_detected = False
+    blade_conf = 0.45
+    blade_color = "prior"
+
+    if x1 - x0 >= 14 and y1 - y0 >= 14:
+        patch = frame_bgr[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+
+        # Classic red/crimson ITTF rubber mask
+        red1 = cv2.inRange(hsv, np.array([0, 95, 65]), np.array([13, 255, 255]))
+        red2 = cv2.inRange(hsv, np.array([166, 95, 65]), np.array([180, 255, 255]))
+        red_mask = cv2.bitwise_or(red1, red2)
+
+        # Motion-gated dark rubber mask (black side of racket moving during swing)
+        dark_mask = np.zeros_like(red_mask)
+        if prev_gray is not None:
+            cur_g = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+            prev_g = prev_gray[y0:y1, x0:x1]
+            if prev_g.shape == cur_g.shape:
+                mdiff = cv2.absdiff(cur_g, prev_g)
+                dark_raw = cv2.inRange(hsv, np.array([0, 0, 8]), np.array([180, 100, 68]))
+                dark_mask = cv2.bitwise_and(dark_raw, (mdiff > 14).astype(np.uint8) * 255)
+
+        best_cnt = None
+        best_score = 0.0
+        best_col = "prior"
+        px_local = prior_pt[0] - x0
+        py_local = prior_pt[1] - y0
+
+        for mask, col_name, weight in ((red_mask, "red", 1.25), (dark_mask, "black", 0.90)):
+            cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for c in cnts:
+                area = cv2.contourArea(c)
+                if area < 28.0 or area > (rad * rad * 1.4):
+                    continue
+                M = cv2.moments(c)
+                if M["m00"] <= 1e-3:
+                    continue
+                cx_l = M["m10"] / M["m00"]
+                cy_l = M["m01"] / M["m00"]
+                dist = math.hypot(cx_l - px_local, cy_l - py_local)
+                if dist > rad * 0.92:
+                    continue
+                # Score prefers compact paddle-sized blobs close to forearm extension
+                sc = weight * math.sqrt(area) / (1.0 + dist / max(8.0, rad * 0.45))
+                if sc > best_score:
+                    best_score = sc
+                    best_cnt = (c, cx_l, cy_l, area)
+                    best_col = col_name
+
+        if best_cnt is not None:
+            c, cx_l, cy_l, area = best_cnt
+            rx = float(x0 + cx_l)
+            ry = float(y0 + cy_l)
+            blade_detected = True
+            blade_conf = round(min(0.94, 0.65 + min(0.28, area / 450.0)), 2)
+            blade_color = best_col
+            if len(c) >= 5:
+                try:
+                    (_, _), (ma, MA), ell_ang = cv2.fitEllipse(c)
+                    if MA > 2.0:
+                        # Map blade face tilt to [-85, 85] relative to vertical
+                        tilt = ((ell_ang + 90.0) % 180.0) - 90.0
+                        angle_deg = round(float(tilt), 1)
+                except Exception:
+                    pass
+
+    return {
+        "x": round(float(np.clip(rx / max(1, w), 0.0, 1.0)), 4),
+        "y": round(float(np.clip(ry / max(1, h), 0.0, 1.0)), 4),
+        "angleDeg": angle_deg,
+        "bladeDetected": blade_detected,
+        "bladeColor": blade_color,
+        "confidence": blade_conf,
+    }
+
+
+def analyze_pose_and_racket_for_rallies(
+    video_path: str,
+    rallies: List[Dict[str, Any]],
+    table_roi: Dict[str, float],
+    orientation: str,
+    frame_labels: Optional[List[Dict[str, Any]]] = None,
+    ball_impacts_hint: Optional[List[Dict[str, Any]]] = None,
+    target_fps: float = 8.0,
+    max_pose_frames: int = 150,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+) -> Dict[str, Any]:
+    """Run RTMO-s multi-player skeleton + RTMDet-Nano-Hand + Racket Blade & Biomechanics analysis
+    strictly inside verified main_broadcast live rallies.
+    """
+    pose_det = get_pose_detector(auto_download=True)
+    hand_det = get_hand_detector(auto_download=True)
+
+    if pose_det is None:
+        return {
+            "enabled": False,
+            "reason": "RTMO-s 骨架 ONNX 模型尚未就緒（請檢查網路連線或 models/rtmo-s.onnx）",
+            "poseTimeline": [],
+            "playerBiomechanics": {},
+        }
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return {
+            "enabled": False,
+            "reason": "無法開啟影片進行骨架與球拍追蹤",
+            "poseTimeline": [],
+            "playerBiomechanics": {},
+        }
+
+    native_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+    if native_fps <= 1.0 or native_fps > 240.0:
+        native_fps = 25.0
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
+
+    total_rally_sec = sum(
+        max(0.5, float(r.get("end", 0.0)) - float(r.get("start", 0.0)) + 0.55) for r in rallies
+    )
+    eff_target_fps = target_fps
+    if total_rally_sec > 0 and max_pose_frames > 0:
+        eff_target_fps = min(target_fps, max(3.0, max_pose_frames / total_rally_sec))
+    step = max(1, int(round(native_fps / max(2.5, eff_target_fps))))
+    eff_fps = native_fps / step
+
+    # Real-world meters-per-normalized-unit calibration from ITTF table (2.74m x 1.525m)
+    tw_norm = max(0.08, float(table_roi["w"]))
+    th_norm = max(0.08, float(table_roi["h"]))
+    if orientation == "horizontal_wtt":
+        m_per_nx = 2.74 / tw_norm
+        m_per_ny = 1.525 / th_norm
+    else:
+        m_per_nx = 1.525 / tw_norm
+        m_per_ny = 2.74 / th_norm
+
+    # Build quick lookup for main_broadcast frames from Pass 1
+    label_times = [float(x["t"]) for x in (frame_labels or [])]
+    label_types = [str(x.get("angle") or x.get("type") or "main_broadcast") for x in (frame_labels or [])]
+
+    def _is_main_cam(t_sec: float) -> bool:
+        if not label_times:
+            return True
+        idx = int(np.searchsorted(label_times, t_sec))
+        idx = max(0, min(len(label_types) - 1, idx))
+        return label_types[idx] == "main_broadcast"
+
+    raw_frames_data: List[Dict[str, Any]] = []
+    ema_kpts: Dict[str, Optional[np.ndarray]] = {"A": None, "B": None}
+    ema_alpha = 0.62
+
+    # Collect per-player raw series for post-pass dominant-hand lock & biomechanics
+    wrist_motion_acc: Dict[str, Dict[str, float]] = {
+        "A": {"left": 0.0, "right": 0.0},
+        "B": {"left": 0.0, "right": 0.0},
+    }
+    prev_wrists_px: Dict[str, Dict[str, Optional[np.ndarray]]] = {
+        "A": {"left": None, "right": None},
+        "B": {"left": None, "right": None},
+    }
+
+    total_rallies = max(1, len(rallies))
+    analyzed_frames = 0
+    detected_frames = {"A": 0, "B": 0}
+    hand_detected_frames = {"A": 0, "B": 0}
+    blade_detected_frames = {"A": 0, "B": 0}
+
+    for r_idx, rally in enumerate(rallies):
+        rid = int(rally.get("id", r_idx + 1))
+        rs = max(0.0, float(rally.get("start", 0.0)) - 0.35)
+        re = float(rally.get("end", rs + 2.0)) + 0.20
+        start_f = int(round(rs * native_fps))
+        end_f = int(round(re * native_fps))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+
+        ema_kpts["A"] = None
+        ema_kpts["B"] = None
+        prev_wrists_px["A"] = {"left": None, "right": None}
+        prev_wrists_px["B"] = {"left": None, "right": None}
+        prev_gray: Optional[np.ndarray] = None
+
+        if progress_cb:
+            pct = 62 + int(22 * (r_idx / total_rallies))
+            progress_cb(pct, f"RTMO-s 骨架＋手部＋球拍追蹤（回合 #{rid}/{total_rallies}）...")
+
+        f_no = start_f
+        while f_no <= end_f:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if (f_no - start_f) % step != 0:
+                f_no += 1
+                continue
+
+            t_sec = round(f_no / native_fps, 3)
+            if not _is_main_cam(t_sec):
+                prev_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                f_no += 1
+                continue
+
+            analyzed_frames += 1
+            cur_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            boxes, kpts, scs = pose_det.detect(frame, score_thr=0.25, nms_thr=0.50)
+            assigned = _assign_players(boxes, kpts, scs, w, h, table_roi, orientation)
+
+            frame_players: Dict[str, Any] = {}
+            for side in ("A", "B"):
+                entry = assigned[side]
+                if entry is None:
+                    continue
+                detected_frames[side] += 1
+                box, kp_xy, kp_sc = entry
+
+                # Temporal EMA smoothing per visible joint
+                if ema_kpts[side] is not None:
+                    prev_xy = ema_kpts[side]
+                    blended = kp_xy.copy()
+                    for j in range(17):
+                        if kp_sc[j] >= 0.25:
+                            blended[j] = ema_alpha * kp_xy[j] + (1.0 - ema_alpha) * prev_xy[j]
+                        else:
+                            blended[j] = prev_xy[j]
+                    kp_xy = blended
+                ema_kpts[side] = kp_xy.copy()
+
+                # Accumulate wrist motion for automatic dominant-hand identification
+                for hand_side, w_idx in (("left", KP_L_WRIST), ("right", KP_R_WRIST)):
+                    if kp_sc[w_idx] >= 0.25:
+                        cur_w = kp_xy[w_idx]
+                        pw = prev_wrists_px[side][hand_side]
+                        if pw is not None:
+                            mv = float(np.linalg.norm(cur_w - pw))
+                            if mv < w * 0.16:
+                                wrist_motion_acc[side][hand_side] += mv
+                        prev_wrists_px[side][hand_side] = cur_w.copy()
+
+                # Hand detection inside padded player bbox using RTMDet-Nano-Hand (3.8 MB ONNX)
+                hand_boxes_full: List[np.ndarray] = []
+                if hand_det is not None:
+                    pad_x = max(24.0, (box[2] - box[0]) * 0.22)
+                    pad_y = max(20.0, (box[3] - box[1]) * 0.14)
+                    cx0 = max(0, int(box[0] - pad_x))
+                    cy0 = max(0, int(box[1] - pad_y))
+                    cx1 = min(w, int(box[2] + pad_x))
+                    cy1 = min(h, int(box[3] + pad_y))
+                    if cx1 - cx0 >= 24 and cy1 - cy0 >= 24:
+                        hboxes = hand_det.detect(frame[cy0:cy1, cx0:cx1], score_thr=0.26)
+                        if len(hboxes) > 0:
+                            hand_detected_frames[side] += 1
+                            for hb in hboxes:
+                                hand_boxes_full.append(
+                                    np.array([hb[0] + cx0, hb[1] + cy0, hb[2] + cx0, hb[3] + cy0, hb[4]], dtype=np.float32)
+                                )
+
+                # Match detected hand boxes closest to left/right wrists
+                matched_hands: Dict[str, Optional[np.ndarray]] = {"left": None, "right": None}
+                for hand_side, w_idx in (("left", KP_L_WRIST), ("right", KP_R_WRIST)):
+                    if kp_sc[w_idx] < 0.20 or not hand_boxes_full:
+                        continue
+                    wx, wy = kp_xy[w_idx]
+                    best_hb = None
+                    best_d = max(42.0, (box[3] - box[1]) * 0.30)
+                    for hb in hand_boxes_full:
+                        hcx = 0.5 * (hb[0] + hb[2])
+                        hcy = 0.5 * (hb[1] + hb[3])
+                        d = math.hypot(hcx - wx, hcy - wy)
+                        if d < best_d:
+                            best_d = d
+                            best_hb = hb
+                    matched_hands[hand_side] = best_hb
+
+                # Compute racket candidate for BOTH hands now; final playing hand is locked after scanning all rallies
+                racket_cands: Dict[str, Dict[str, Any]] = {}
+                for hand_side, w_idx, e_idx in (
+                    ("left", KP_L_WRIST, KP_L_ELBOW),
+                    ("right", KP_R_WRIST, KP_R_ELBOW),
+                ):
+                    if kp_sc[w_idx] >= 0.20 and kp_sc[e_idx] >= 0.20:
+                        racket_cands[hand_side] = _detect_racket_near_wrist(
+                            frame,
+                            prev_gray,
+                            kp_xy[w_idx],
+                            kp_xy[e_idx],
+                            matched_hands[hand_side],
+                            w,
+                            h,
+                        )
+
+                # Joint angles (both knees & both elbows)
+                knee_angles = []
+                for hip_i, kn_i, an_i in ((KP_L_HIP, KP_L_KNEE, KP_L_ANKLE), (KP_R_HIP, KP_R_KNEE, KP_R_ANKLE)):
+                    if kp_sc[hip_i] >= 0.25 and kp_sc[kn_i] >= 0.25 and kp_sc[an_i] >= 0.25:
+                        ang = _joint_angle_deg(kp_xy[hip_i], kp_xy[kn_i], kp_xy[an_i])
+                        if ang is not None:
+                            knee_angles.append(ang)
+                knee_deg = round(float(np.mean(knee_angles)), 1) if knee_angles else None
+
+                elbow_degs = {}
+                for hs, sh_i, el_i, wr_i in (
+                    ("left", KP_L_SHOULDER, KP_L_ELBOW, KP_L_WRIST),
+                    ("right", KP_R_SHOULDER, KP_R_ELBOW, KP_R_WRIST),
+                ):
+                    if kp_sc[sh_i] >= 0.25 and kp_sc[el_i] >= 0.25 and kp_sc[wr_i] >= 0.25:
+                        ang = _joint_angle_deg(kp_xy[sh_i], kp_xy[el_i], kp_xy[wr_i])
+                        if ang is not None:
+                            elbow_degs[hs] = ang
+
+                # Shoulder vs Hip line orientation & width ratio (torso rotation proxy)
+                sh_width = None
+                torso_twist_deg = None
+                if kp_sc[KP_L_SHOULDER] >= 0.25 and kp_sc[KP_R_SHOULDER] >= 0.25:
+                    sh_vec = kp_xy[KP_R_SHOULDER] - kp_xy[KP_L_SHOULDER]
+                    sh_width = float(np.linalg.norm(sh_vec)) / max(1.0, (box[3] - box[1]))
+                    if kp_sc[KP_L_HIP] >= 0.25 and kp_sc[KP_R_HIP] >= 0.25:
+                        hip_vec = kp_xy[KP_R_HIP] - kp_xy[KP_L_HIP]
+                        if np.linalg.norm(sh_vec) > 4.0 and np.linalg.norm(hip_vec) > 4.0:
+                            a_sh = math.degrees(math.atan2(float(sh_vec[1]), float(sh_vec[0])))
+                            a_hip = math.degrees(math.atan2(float(hip_vec[1]), float(hip_vec[0])))
+                            diff_a = abs(((a_sh - a_hip + 180.0) % 360.0) - 180.0)
+                            torso_twist_deg = round(min(90.0, diff_a), 1)
+
+                # Normalized compact keypoints [[x, y, c], ...]
+                kpts_norm = [
+                    [
+                        round(float(np.clip(kp_xy[j, 0] / w, 0.0, 1.0)), 4),
+                        round(float(np.clip(kp_xy[j, 1] / h, 0.0, 1.0)), 4),
+                        round(float(np.clip(kp_sc[j], 0.0, 1.0)), 2),
+                    ]
+                    for j in range(17)
+                ]
+                box_norm = [
+                    round(float(np.clip(box[0] / w, 0.0, 1.0)), 4),
+                    round(float(np.clip(box[1] / h, 0.0, 1.0)), 4),
+                    round(float(np.clip(box[2] / w, 0.0, 1.0)), 4),
+                    round(float(np.clip(box[3] / h, 0.0, 1.0)), 4),
+                ]
+
+                frame_players[side] = {
+                    "bbox": box_norm,
+                    "kpts": kpts_norm,
+                    "kneeDeg": knee_deg,
+                    "elbowDegs": elbow_degs,
+                    "shWidthRatio": round(sh_width, 3) if sh_width is not None else None,
+                    "torsoTwistDeg": torso_twist_deg,
+                    "matchedHands": {
+                        hs: (
+                            [
+                                round(float(np.clip(hb[0] / w, 0.0, 1.0)), 4),
+                                round(float(np.clip(hb[1] / h, 0.0, 1.0)), 4),
+                                round(float(np.clip(hb[2] / w, 0.0, 1.0)), 4),
+                                round(float(np.clip(hb[3] / h, 0.0, 1.0)), 4),
+                            ]
+                            if hb is not None
+                            else None
+                        )
+                        for hs, hb in matched_hands.items()
+                    },
+                    "racketCands": racket_cands,
+                }
+
+            if frame_players:
+                raw_frames_data.append({"t": t_sec, "rallyId": rid, "players": frame_players})
+
+            prev_gray = cur_gray
+            f_no += 1
+
+    cap.release()
+
+    # Step 2: Lock each player's dominant playing hand (left vs right)
+    # Combine cumulative wrist movement + blade detection hits
+    blade_hits_hand: Dict[str, Dict[str, int]] = {"A": {"left": 0, "right": 0}, "B": {"left": 0, "right": 0}}
+    for fd in raw_frames_data:
+        for side, pdata in fd["players"].items():
+            for hs, rc in pdata.get("racketCands", {}).items():
+                if rc.get("bladeDetected"):
+                    blade_hits_hand[side][hs] += 1
+
+    dominant_hand: Dict[str, str] = {}
+    for side in ("A", "B"):
+        l_score = wrist_motion_acc[side]["left"] + blade_hits_hand[side]["left"] * 22.0
+        r_score = wrist_motion_acc[side]["right"] + blade_hits_hand[side]["right"] * 22.0
+        dominant_hand[side] = "left" if l_score > r_score * 1.06 else "right"
+
+    # Step 3: Compute kinematics, swing phases, FH/BH classification, stance depth, kinetic chain, and finalize timeline
+    pose_timeline: List[Dict[str, Any]] = []
+    stats_acc: Dict[str, Dict[str, Any]] = {
+        side: {
+            "knee_degs": [],
+            "elbow_degs": [],
+            "torso_twists": [],
+            "sh_widths": [],
+            "shoulder_speeds": [],
+            "elbow_speeds": [],
+            "wrist_speeds": [],
+            "racket_speeds": [],
+            "racket_angles": [],
+            "dist_table_m": [],
+            "footwork_m": 0.0,
+            "fh_swings": 0,
+            "bh_swings": 0,
+            "swing_peaks_t": [],
+            "recovery_secs": [],
+            "prev_state": None,
+            "prev_hip_center": None,
+            "prev_t": None,
+            "prev_rid": None,
+            "last_swing_t": None,
+            "last_swing_hip": None,
+        }
+        for side in ("A", "B")
+    }
+
+    for fd in raw_frames_data:
+        t_sec = fd["t"]
+        rid = fd["rallyId"]
+        out_players: Dict[str, Any] = {}
+
+        for side, pdata in fd["players"].items():
+            dom = dominant_hand[side]
+            off = "right" if dom == "left" else "left"
+            kpts = pdata["kpts"]
+            sh_i = KP_L_SHOULDER if dom == "left" else KP_R_SHOULDER
+            el_i = KP_L_ELBOW if dom == "left" else KP_R_ELBOW
+            wr_i = KP_L_WRIST if dom == "left" else KP_R_WRIST
+
+            racket = pdata["racketCands"].get(dom) or pdata["racketCands"].get(off)
+            if racket and racket.get("bladeDetected"):
+                blade_detected_frames[side] += 1
+
+            hand_box = pdata["matchedHands"].get(dom) or pdata["matchedHands"].get(off)
+            elbow_deg = pdata["elbowDegs"].get(dom)
+
+            acc = stats_acc[side]
+            if pdata["kneeDeg"] is not None:
+                acc["knee_degs"].append(pdata["kneeDeg"])
+            if elbow_deg is not None:
+                acc["elbow_degs"].append(elbow_deg)
+            if pdata["torsoTwistDeg"] is not None:
+                acc["torso_twists"].append(pdata["torsoTwistDeg"])
+            if pdata["shWidthRatio"] is not None:
+                acc["sh_widths"].append(pdata["shWidthRatio"])
+
+            # Hip center (center of mass proxy)
+            l_hip, r_hip = kpts[KP_L_HIP], kpts[KP_R_HIP]
+            if l_hip[2] >= 0.25 and r_hip[2] >= 0.25:
+                hip_c = (0.5 * (l_hip[0] + r_hip[0]), 0.5 * (l_hip[1] + r_hip[1]))
+            else:
+                b = pdata["bbox"]
+                hip_c = (0.5 * (b[0] + b[2]), b[1] + 0.52 * (b[3] - b[1]))
+
+            # Calibrated distance from player's table endline (meters)
+            if orientation == "horizontal_wtt":
+                endline_x = table_roi["x"] if side == "A" else (table_roi["x"] + table_roi["w"])
+                dist_m = abs(hip_c[0] - endline_x) * m_per_nx
+            else:
+                endline_y = (table_roi["y"] + table_roi["h"]) if side == "A" else table_roi["y"]
+                dist_m = abs(hip_c[1] - endline_y) * m_per_ny
+            acc["dist_table_m"].append(float(np.clip(dist_m, 0.0, 4.5)))
+
+            # Instantaneous kinematic velocities (m/s)
+            racket_speed_ms = 0.0
+            wrist_speed_ms = 0.0
+            swing_phase = "ready"
+            stroke_side: Optional[str] = None
+
+            if acc["prev_t"] is not None and acc["prev_rid"] == rid:
+                dt = t_sec - acc["prev_t"]
+                if 0.025 <= dt <= 0.25:
+                    prev_s = acc["prev_state"]
+                    # Footwork movement distance (hip displacement)
+                    ph = acc["prev_hip_center"]
+                    if ph is not None:
+                        dh_m = math.hypot((hip_c[0] - ph[0]) * m_per_nx, (hip_c[1] - ph[1]) * m_per_ny)
+                        if dh_m < 0.75:  # filter tracking jump
+                            acc["footwork_m"] += dh_m
+
+                    # Shoulder -> Elbow -> Wrist -> Racket linear speeds
+                    def _pt_speed(cur_pt: Tuple[float, float], prev_pt: Optional[Tuple[float, float]]) -> float:
+                        if prev_pt is None:
+                            return 0.0
+                        dm = math.hypot((cur_pt[0] - prev_pt[0]) * m_per_nx, (cur_pt[1] - prev_pt[1]) * m_per_ny)
+                        v = dm / dt
+                        return v if v < 36.0 else 0.0
+
+                    v_sh = _pt_speed((kpts[sh_i][0], kpts[sh_i][1]), prev_s.get("sh"))
+                    v_el = _pt_speed((kpts[el_i][0], kpts[el_i][1]), prev_s.get("el"))
+                    v_wr = _pt_speed((kpts[wr_i][0], kpts[wr_i][1]), prev_s.get("wr"))
+                    v_rk = _pt_speed((racket["x"], racket["y"]), prev_s.get("rk")) if racket else v_wr
+
+                    wrist_speed_ms = round(v_wr, 2)
+                    racket_speed_ms = round(v_rk, 2)
+                    if v_sh > 0.2:
+                        acc["shoulder_speeds"].append(v_sh)
+                    if v_el > 0.2:
+                        acc["elbow_speeds"].append(v_el)
+                    if v_wr > 0.2:
+                        acc["wrist_speeds"].append(v_wr)
+                    if v_rk > 0.2:
+                        acc["racket_speeds"].append(v_rk)
+
+                    # Detect swing phase & Forehand vs Backhand directly from wrist velocity + position relative to torso!
+                    if racket:
+                        acc["racket_angles"].append(racket["angleDeg"])
+                        prev_rk = prev_s.get("rk")
+                        if prev_rk is not None:
+                            dx_rk = racket["x"] - prev_rk[0]
+                            dy_rk = racket["y"] - prev_rk[1]
+                            toward_table = (
+                                (dx_rk > 0.004 if side == "A" else dx_rk < -0.004)
+                                if orientation == "horizontal_wtt"
+                                else (dy_rk < -0.004 if side == "A" else dy_rk > 0.004)
+                            )
+                            if v_rk >= 2.2:
+                                swing_phase = "forward" if toward_table else "backswing"
+                                if v_rk >= 4.2 and toward_table:
+                                    swing_phase = "contact"
+                            elif v_rk >= 1.1:
+                                swing_phase = "follow_through" if toward_table else "ready"
+
+                            # Forehand vs Backhand real classification at high-velocity forward swings
+                            # Debounce swings by >= 0.45s so each stroke counts once
+                            if v_rk >= 2.6 and toward_table:
+                                if not acc["swing_peaks_t"] or (t_sec - acc["swing_peaks_t"][-1]) >= 0.45:
+                                    acc["swing_peaks_t"].append(t_sec)
+                                    # Determine FH vs BH geometrically based on player's facing direction & handedness
+                                    if orientation == "horizontal_wtt":
+                                        # Player A on left faces +X: Right-hander FH is bottom (+Y), Left-hander FH is top (-Y)
+                                        # Player B on right faces -X: Right-hander FH is top (-Y), Left-hander FH is bottom (+Y)
+                                        dy_rel = kpts[wr_i][1] - hip_c[1]
+                                        if side == "A":
+                                            is_fh = (dy_rel >= 0) if dom == "right" else (dy_rel < 0)
+                                        else:
+                                            is_fh = (dy_rel < 0) if dom == "right" else (dy_rel >= 0)
+                                    else:
+                                        # Vertical club view: Player A at bottom faces -Y: Right-hander FH is +X
+                                        dx_rel = kpts[wr_i][0] - hip_c[0]
+                                        if side == "A":
+                                            is_fh = (dx_rel >= 0) if dom == "right" else (dx_rel < 0)
+                                        else:
+                                            is_fh = (dx_rel < 0) if dom == "right" else (dx_rel >= 0)
+
+                                    stroke_side = "FH" if is_fh else "BH"
+                                    if is_fh:
+                                        acc["fh_swings"] += 1
+                                    else:
+                                        acc["bh_swings"] += 1
+                                    acc["last_swing_t"] = t_sec
+                                    acc["last_swing_hip"] = hip_c
+
+                    # Estimate recovery time back to neutral center after a swing
+                    if acc["last_swing_t"] is not None and acc["last_swing_hip"] is not None:
+                        dt_rec = t_sec - acc["last_swing_t"]
+                        if 0.18 <= dt_rec <= 1.2:
+                            tcy_norm = table_roi["y"] + 0.5 * table_roi["h"]
+                            tcx_norm = table_roi["x"] + 0.5 * table_roi["w"]
+                            if orientation == "horizontal_wtt":
+                                d_now = abs(hip_c[1] - tcy_norm)
+                                d_sw = abs(acc["last_swing_hip"][1] - tcy_norm)
+                            else:
+                                d_now = abs(hip_c[0] - tcx_norm)
+                                d_sw = abs(acc["last_swing_hip"][0] - tcx_norm)
+                            if d_now < d_sw * 0.65 or v_rk < 1.2:
+                                acc["recovery_secs"].append(dt_rec)
+                                acc["last_swing_t"] = None
+
+            acc["prev_t"] = t_sec
+            acc["prev_rid"] = rid
+            acc["prev_hip_center"] = hip_c
+            acc["prev_state"] = {
+                "sh": (kpts[sh_i][0], kpts[sh_i][1]),
+                "el": (kpts[el_i][0], kpts[el_i][1]),
+                "wr": (kpts[wr_i][0], kpts[wr_i][1]),
+                "rk": (racket["x"], racket["y"]) if racket else None,
+            }
+
+            racket_out = None
+            if racket:
+                racket_out = {
+                    "x": racket["x"],
+                    "y": racket["y"],
+                    "angleDeg": racket["angleDeg"],
+                    "speedMs": racket_speed_ms,
+                    "blade": racket["bladeDetected"],
+                    "color": racket["bladeColor"],
+                    "phase": swing_phase,
+                    "side": stroke_side,
+                }
+
+            out_players[side] = {
+                "bbox": pdata["bbox"],
+                "kpts": kpts,
+                "domHand": dom,
+                "kneeDeg": pdata["kneeDeg"],
+                "elbowDeg": elbow_deg,
+                "torsoTwistDeg": pdata["torsoTwistDeg"],
+                "hipCenter": [round(hip_c[0], 4), round(hip_c[1], 4)],
+                "playWrist": [kpts[wr_i][0], kpts[wr_i][1]],
+                "handBox": hand_box,
+                "wristSpeedMs": wrist_speed_ms,
+                "racket": racket_out,
+            }
+
+        pose_timeline.append({"t": t_sec, "rallyId": rid, "players": out_players})
+
+    # Step 4: Summarize Biomechanical Metrics per Player
+    player_biomech: Dict[str, Any] = {}
+    for side in ("A", "B"):
+        acc = stats_acc[side]
+        cov_pct = round(100.0 * detected_frames[side] / max(1, analyzed_frames), 1)
+        hand_pct = round(100.0 * hand_detected_frames[side] / max(1, detected_frames[side]), 1)
+        blade_pct = round(100.0 * blade_detected_frames[side] / max(1, detected_frames[side]), 1)
+
+        avg_knee = round(float(np.mean(acc["knee_degs"])), 1) if acc["knee_degs"] else None
+        min_knee = round(float(np.percentile(acc["knee_degs"], 15)), 1) if acc["knee_degs"] else None
+        avg_elbow = round(float(np.mean(acc["elbow_degs"])), 1) if acc["elbow_degs"] else None
+        std_elbow = round(float(np.std(acc["elbow_degs"])), 1) if len(acc["elbow_degs"]) >= 4 else None
+
+        # Torso rotation range (P90 - P10 of shoulder-width foreshortening & shoulder-hip twist)
+        torso_rot = None
+        if len(acc["torso_twists"]) >= 4:
+            torso_rot = round(float(np.percentile(acc["torso_twists"], 90)), 1)
+
+        # Kinetic chain efficiency score (Frontiers 2025: Shoulder -> Elbow -> Wrist speed cascade)
+        sh_p85 = float(np.percentile(acc["shoulder_speeds"], 85)) if len(acc["shoulder_speeds"]) >= 3 else 0.0
+        el_p85 = float(np.percentile(acc["elbow_speeds"], 85)) if len(acc["elbow_speeds"]) >= 3 else 0.0
+        wr_p85 = float(np.percentile(acc["wrist_speeds"], 85)) if len(acc["wrist_speeds"]) >= 3 else 0.0
+        rk_p90 = float(np.percentile(acc["racket_speeds"], 90)) if len(acc["racket_speeds"]) >= 3 else 0.0
+        rk_avg = float(np.mean(acc["racket_speeds"])) if acc["racket_speeds"] else 0.0
+
+        kinetic_score: Optional[int] = None
+        if wr_p85 > 0.3 and el_p85 > 0.2:
+            whip_ratio = min(2.4, wr_p85 / max(0.3, el_p85))
+            arm_drive = min(2.0, el_p85 / max(0.25, sh_p85)) if sh_p85 > 0.1 else 1.2
+            elbow_pen = max(0.0, (std_elbow - 26.0) * 0.7) if std_elbow is not None else 0.0
+            raw_k = 42.0 + whip_ratio * 20.0 + arm_drive * 12.0 - elbow_pen
+            kinetic_score = int(round(max(25.0, min(98.0, raw_k))))
+
+        # Stance depth profile (ITTF near < 0.85m, mid 0.85..1.80m, far > 1.80m)
+        dists = acc["dist_table_m"]
+        if dists:
+            n_d = len(dists)
+            near_p = round(100.0 * sum(1 for d in dists if d < 0.85) / n_d)
+            mid_p = round(100.0 * sum(1 for d in dists if 0.85 <= d <= 1.80) / n_d)
+            far_p = max(0, 100 - near_p - mid_p)
+            avg_dist = round(float(np.mean(dists)), 2)
+        else:
+            near_p = mid_p = far_p = None
+            avg_dist = None
+
+        tot_sw = acc["fh_swings"] + acc["bh_swings"]
+        fh_pct = round(100.0 * acc["fh_swings"] / tot_sw) if tot_sw > 0 else None
+        bh_pct = (100 - fh_pct) if fh_pct is not None else None
+        avg_rec = round(float(np.mean(acc["recovery_secs"])), 2) if acc["recovery_secs"] else None
+
+        player_biomech[side] = {
+            "dominantHand": dominant_hand[side],
+            "dominantHandLabel": "左手持拍" if dominant_hand[side] == "left" else "右手持拍",
+            "poseCoveragePct": cov_pct,
+            "handDetectionPct": hand_pct,
+            "racketBladeDetectPct": blade_pct,
+            "avgKneeFlexionDeg": avg_knee,
+            "minKneeFlexionDeg": min_knee,
+            "avgElbowAngleDeg": avg_elbow,
+            "elbowAngleStdDeg": std_elbow,
+            "torsoRotationDeg": torso_rot,
+            "kineticChainScore": kinetic_score,
+            "shoulderSpeedP85Ms": round(sh_p85, 2) if sh_p85 > 0 else None,
+            "elbowSpeedP85Ms": round(el_p85, 2) if el_p85 > 0 else None,
+            "wristSpeedP85Ms": round(wr_p85, 2) if wr_p85 > 0 else None,
+            "avgRacketSpeedMs": round(rk_avg, 2) if rk_avg > 0 else None,
+            "peakRacketSpeedMs": round(rk_p90, 2) if rk_p90 > 0 else None,
+            "forehandCount": acc["fh_swings"],
+            "backhandCount": acc["bh_swings"],
+            "forehandPct": fh_pct,
+            "backhandPct": bh_pct,
+            "stanceDepth": {
+                "nearPct": near_p,
+                "midPct": mid_p,
+                "farPct": far_p,
+                "avgDistM": avg_dist,
+            },
+            "footworkDistanceM": round(acc["footwork_m"], 1) if detected_frames[side] > 0 else None,
+            "avgRecoverySec": avg_rec,
+        }
+
+    return {
+        "enabled": True,
+        "engine": "RTMO-s (ONNX 17-Keypoint) + RTMDet-Nano-Hand + Racket Blade CV",
+        "sampleFps": round(eff_fps, 1),
+        "analyzedFrames": analyzed_frames,
+        "poseTimeline": pose_timeline,
+        "playerBiomechanics": player_biomech,
+    }

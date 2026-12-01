@@ -15,10 +15,12 @@
 
   const state = {
     mode: 'wtt-demo', // 'wtt-demo' | 'youtube' | 'video' | 'v1-demo'
+    videoSourceMode: 'raw', // 'raw' | 'clean' (Fixed-Table Continuous Cut)
+    rawStreamUrl: '/api/videos/demo-wtt/stream',
     analysisMode: 'hd_broadcast_ai',
-    dataProvenance: 'hd_25fps_ball_tracking',
+    dataProvenance: 'hd_25fps_pose_racket_measured',
     tableOrientation: 'horizontal_wtt',
-    videoName: 'WTT 新加坡大滿貫示範 (720p 多視角＋25fps 短/長球實測)',
+    videoName: 'WTT 新加坡大滿貫示範 (720p 骨架/球拍/短長球實測＋純固定球桌切割)',
     videoUrl: null,
     uploadedVideoId: null,
     uploadedFile: null,
@@ -56,6 +58,10 @@
       ballColor: 'auto',
       sensitivity: 65,
       fps: 4,
+      enablePose: true,
+      autoCutFixedTable: true,
+      showSkeleton: true,
+      showRacket: true,
       showTrajectory: true,
       showGrid: true,
       showScoreboardBox: true,
@@ -69,7 +75,12 @@
     scoreEvents: [],
     scoreTimeline: [],
     bounceEvents: [],
+    impactEvents: [],
     bounceSummary: { total: 0, short: 0, long: 0 },
+    poseTracking: { enabled: false, poseTimeline: [], playerBiomechanics: {} },
+    cleanCut: null,
+    tacticalAnalytics: null,
+    coachingPlaybook: null,
     energySeries: [],
     ballTracks: [],
 
@@ -90,6 +101,7 @@
     rafId: null,
     lastFrameTs: 0,
     charts: {
+      coachRadar: null,
       threePhase: null,
       momentum: null,
       energy: null,
@@ -152,6 +164,21 @@
     captureVideo: $('capture-hidden-video'),
     filenameLabel: $('video-filename-label'),
 
+    cleanCutBar: $('clean-cut-bar'),
+    categoryCutPills: $('category-cut-pills'),
+    btnSrcRaw: $('btn-src-raw'),
+    btnSrcClean: $('btn-src-clean'),
+    cleanCutSummary: $('clean-cut-summary'),
+    cleanCutUseHint: $('clean-cut-use-hint'),
+    btnDownloadCleanCut: $('btn-download-clean-cut'),
+    btnDownloadCleanLabel: $('btn-download-clean-label'),
+    btnDownloadBundleZip: $('btn-download-bundle-zip'),
+    btnAuditDownloadZip: $('btn-audit-download-zip'),
+    categoryVaultGrid: $('category-vault-grid'),
+    cleanCutCardDesc: $('clean-cut-card-desc'),
+    cleanCutSegmentsTitle: $('clean-cut-segments-title'),
+    cleanCutSegmentsList: $('clean-cut-segments-list'),
+
     hudSpeed: $('hud-speed'),
     hudStrokes: $('hud-strokes'),
     hudPhasePill: $('hud-phase-pill'),
@@ -204,10 +231,27 @@
     valSensitivity: $('val-sensitivity'),
     inputFps: $('input-fps'),
     valFps: $('val-fps'),
+    chkEnablePose: $('chk-enable-pose'),
+    chkAutoCut: $('chk-auto-cut'),
+    toggleSkeleton: $('toggle-skeleton'),
+    toggleRacket: $('toggle-racket'),
     toggleTrajectory: $('toggle-trajectory'),
     toggleGrid: $('toggle-grid'),
     toggleSbBox: $('toggle-sb-box'),
     toggleLabels: $('toggle-labels'),
+
+    // AI Coaching Room & Biomechanics DOM
+    coachQualityBanner: $('coach-quality-banner'),
+    coachQualityText: $('coach-quality-text'),
+    coachArchetypeSubtitle: $('coach-archetype-subtitle'),
+    coachHandednessBadge: $('coach-handedness-badge'),
+    coachRadarLegend: $('coach-radar-legend'),
+    coachBottlenecksList: $('coach-bottlenecks-list'),
+    coachStrategyGrid: $('coach-strategy-grid'),
+    coachDrillsList: $('coach-drills-list'),
+    biomechStatusBar: $('biomech-status-bar'),
+    biomechPlayersGrid: $('biomech-players-grid'),
+    biomechPhysicsGrid: $('biomech-physics-grid'),
 
     badgeRallyCount: $('badge-rally-count'),
     badgeReplayCount: $('badge-replay-count'),
@@ -480,31 +524,319 @@
     return null;
   }
 
+  function getActiveCategoryTrack() {
+    if (!state.cleanCut || state.videoSourceMode === 'raw') return null;
+    const catKey = state.videoSourceMode === 'clean' ? 'fixed_table' : state.videoSourceMode;
+    const tracks = state.cleanCut.categoryTracks || [];
+    const found = tracks.find((t) => t.key === catKey && t.available);
+    if (found) return found;
+    if (catKey === 'fixed_table' && state.cleanCut.streamUrl) {
+      return {
+        key: 'fixed_table',
+        code: '01',
+        label: '固定球桌主視角',
+        shortLabel: '固定球桌',
+        color: '#10b981',
+        analysisUse: '落點短/長球實測、三段得分率、步法距離與球速物理基準',
+        streamUrl: state.cleanCut.streamUrl,
+        downloadUrl: state.cleanCut.downloadUrl,
+        totalDuration: state.cleanCut.cleanDuration,
+        segments: state.cleanCut.segments || [],
+        available: true
+      };
+    }
+    return null;
+  }
+
+  function isCategorizedPlayback() {
+    return !!(getActiveCategoryTrack() && (state.mode === 'wtt-demo' || state.mode === 'video'));
+  }
+
+  function mapCleanToRawTime(cleanT, customSegments = null) {
+    const segs = customSegments || getActiveCategoryTrack()?.segments || state.cleanCut?.segments || [];
+    for (const s of segs) {
+      if (cleanT >= s.cleanStart - 0.05 && cleanT <= s.cleanEnd + 0.05) {
+        const clamped = Math.max(s.cleanStart, Math.min(s.cleanEnd, cleanT));
+        return +(s.rawStart + (clamped - s.cleanStart)).toFixed(3);
+      }
+    }
+    if (segs.length) {
+      if (cleanT < segs[0].cleanStart) return segs[0].rawStart;
+      return segs[segs.length - 1].rawEnd;
+    }
+    return cleanT;
+  }
+
+  function mapRawToCleanTime(rawT, customSegments = null) {
+    const segs = customSegments || getActiveCategoryTrack()?.segments || state.cleanCut?.segments || [];
+    for (const s of segs) {
+      if (rawT >= s.rawStart - 0.15 && rawT <= s.rawEnd + 0.15) {
+        const clamped = Math.max(s.rawStart, Math.min(s.rawEnd, rawT));
+        return +(s.cleanStart + (clamped - s.rawStart)).toFixed(3);
+      }
+    }
+    let best = null;
+    let bestD = 1e9;
+    for (const s of segs) {
+      const d = Math.min(Math.abs(rawT - s.rawStart), Math.abs(rawT - s.rawEnd));
+      if (d < bestD) { bestD = d; best = s; }
+    }
+    return best ? best.cleanStart : 0;
+  }
+
+  function hasRawTimeInActiveTrack(rawT) {
+    const track = getActiveCategoryTrack();
+    if (!track) return true;
+    return (track.segments || []).some((s) => rawT >= s.rawStart - 0.2 && rawT <= s.rawEnd + 0.2);
+  }
+
+  function getActiveDuration() {
+    const track = getActiveCategoryTrack();
+    if (track && track.totalDuration > 0 && (state.mode === 'wtt-demo' || state.mode === 'video')) {
+      return track.totalDuration;
+    }
+    return state.duration;
+  }
+
+  function formatBytesShort(bytes) {
+    if (!bytes) return '0 KB';
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  function renderCleanCutUI() {
+    const cc = state.cleanCut;
+    const tracks = cc?.categoryTracks || [];
+    const availTracks = tracks.filter((t) => t.available);
+    const canShow = !!(cc && (cc.streamUrl || availTracks.length > 0) && (state.mode === 'wtt-demo' || state.mode === 'video'));
+    if (el.cleanCutBar) {
+      el.cleanCutBar.classList.toggle('hidden', !canShow);
+    }
+    if (!canShow) {
+      if (el.btnAuditDownloadZip) el.btnAuditDownloadZip.classList.add('hidden');
+      if (el.categoryVaultGrid) el.categoryVaultGrid.innerHTML = '';
+      if (el.cleanCutSegmentsList) {
+        el.cleanCutSegmentsList.innerHTML = '<div class="col-span-full text-slate-500 py-3">此分析模式尚未產生視角分類切割檔（請上傳影片或使用「HD 下載＋切割＋骨架實測」）</div>';
+      }
+      return;
+    }
+
+    const activeTrack = getActiveCategoryTrack();
+    const activeKey = activeTrack ? activeTrack.key : 'raw';
+
+    // 1. Render Multi-Angle Switcher Pills right below the video player
+    if (el.categoryCutPills) {
+      const rawCls = activeKey === 'raw'
+        ? 'btn-switch-cat px-2.5 py-1 rounded-md font-semibold bg-cyan-500 text-slate-950 transition cursor-pointer'
+        : 'btn-switch-cat px-2.5 py-1 rounded-md font-medium text-slate-300 hover:text-white hover:bg-slate-800/80 transition cursor-pointer';
+      const pillList = [
+        `<button id="btn-src-raw" type="button" class="${rawCls}" data-cat="raw">原始轉播 (${cc.rawDuration}s)</button>`
+      ];
+
+      const renderTracks = availTracks.length ? availTracks : [{
+        key: 'fixed_table', code: '01', shortLabel: '固定球桌', label: '固定球桌主視角', color: '#10b981',
+        totalDuration: cc.cleanDuration, available: true, downloadUrl: cc.downloadUrl, segments: cc.segments || []
+      }];
+
+      renderTracks.forEach((tr) => {
+        const isOn = activeKey === tr.key;
+        const idAttr = tr.key === 'fixed_table' ? ' id="btn-src-clean"' : '';
+        const cls = isOn
+          ? 'btn-switch-cat inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-bold text-slate-950 transition cursor-pointer shadow-sm'
+          : 'btn-switch-cat inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium text-slate-200 hover:bg-slate-800/90 transition cursor-pointer';
+        const style = isOn ? `background:${tr.color};` : '';
+        const dot = isOn ? '' : `<span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:${tr.color}"></span>`;
+        pillList.push(
+          `<button${idAttr} type="button" class="${cls}" style="${style}" data-cat="${tr.key}" title="${escapeHtml(tr.label)}：${escapeHtml(tr.analysisUse || '')}">${dot}<span>${tr.code || ''} ${escapeHtml(tr.shortLabel || tr.label)} (${tr.totalDuration}s)</span></button>`
+        );
+      });
+      el.categoryCutPills.innerHTML = pillList.join('');
+    }
+
+    // 2. Update Download MP4 & Bundle ZIP links + summary line
+    const dlTrack = activeTrack || availTracks.find((t) => t.key === 'fixed_table') || availTracks[0];
+    if (el.btnDownloadCleanCut && dlTrack) {
+      el.btnDownloadCleanCut.href = dlTrack.downloadUrl || cc.downloadUrl || '#';
+      if (el.btnDownloadCleanLabel) {
+        el.btnDownloadCleanLabel.textContent = `下載「${dlTrack.shortLabel || '固定球桌'}」MP4`;
+      }
+    }
+    const zipUrl = cc.bundleZipUrl || (cc.cutId ? `/api/cuts/${cc.cutId}/bundle.zip` : '');
+    if (el.btnDownloadBundleZip) {
+      el.btnDownloadBundleZip.href = zipUrl || '#';
+      el.btnDownloadBundleZip.classList.toggle('hidden', !zipUrl);
+    }
+    if (el.btnAuditDownloadZip) {
+      el.btnAuditDownloadZip.href = zipUrl || '#';
+      el.btnAuditDownloadZip.classList.toggle('hidden', !zipUrl);
+    }
+
+    if (el.cleanCutSummary) {
+      el.cleanCutSummary.textContent = activeTrack
+        ? `目前播放：${activeTrack.code} ${activeTrack.label}（${activeTrack.segmentCount} 段合併 · ${activeTrack.totalDuration}s · ${formatBytesShort(activeTrack.fileSizeBytes)}）`
+        : `已自動分門別類切割合併 ${availTracks.length || 1} 種視角 MP4 · 固定球桌 ${cc.cleanDuration}s / 原片 ${cc.rawDuration}s`;
+    }
+    if (el.cleanCutUseHint) {
+      el.cleanCutUseHint.textContent = activeTrack?.analysisUse
+        ? `精準分析用途：${activeTrack.analysisUse}`
+        : '點上方任意視角按鈕可直接切換播放該分類的連續合併 MP4，或一鍵下載全部分類包 ZIP';
+    }
+
+    // 3. Render 6-Category Multi-Angle Vault Cards in Audit Tab
+    if (el.cleanCutCardDesc) {
+      el.cleanCutCardDesc.textContent = `原片 ${cc.rawDuration}s 已依鏡頭視角與運鏡特性自動分門別類切割合併為 ${availTracks.length || 1} 個獨立 MP4 檔案（固定球桌保留 ${cc.cleanDuration}s，其餘發球平視／斜面／重播／運鏡／特寫各自歸檔儲存）`;
+    }
+    if (el.categoryVaultGrid) {
+      const displayTracks = tracks.length ? tracks : [];
+      el.categoryVaultGrid.innerHTML = displayTracks.map((tr) => {
+        const isCurrent = activeKey === tr.key;
+        const borderCls = isCurrent
+          ? 'border-cyan-400 bg-cyan-950/25 shadow-[0_0_0_1px_rgba(34,211,238,0.45)]'
+          : (tr.available ? 'border-slate-800 bg-slate-950/85 hover:border-slate-600' : 'border-slate-800/60 bg-slate-950/40 opacity-55');
+        return `
+          <div class="rounded-xl border p-3 flex flex-col justify-between gap-2 transition ${borderCls}">
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-1.5">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${tr.color}"></span>
+                  <span class="font-bold text-white truncate">${tr.code} ${escapeHtml(tr.label)}</span>
+                </div>
+                <span class="font-mono text-[10px] px-1.5 py-0.5 rounded ${tr.available ? 'bg-slate-800 text-slate-200' : 'bg-slate-900 text-slate-500'} shrink-0">
+                  ${tr.available ? `${tr.segmentCount}段 · ${tr.totalDuration}s` : '本片未出現'}
+                </span>
+              </div>
+              <p class="text-[11px] text-slate-400 leading-relaxed">${escapeHtml(tr.analysisUse || '')}</p>
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+              <span class="font-mono text-[10px] text-slate-500">${tr.available ? `佔比 ${tr.sharePct}% · ${formatBytesShort(tr.fileSizeBytes)}` : '0s'}</span>
+              ${tr.available ? `
+                <div class="flex items-center gap-1.5">
+                  <button type="button" class="btn-switch-cat px-2 py-1 rounded-md font-semibold text-[10px] cursor-pointer transition ${isCurrent ? 'bg-cyan-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700 text-cyan-300'}" data-cat="${tr.key}">
+                    ${isCurrent ? '播放中' : '▶ 切換播放'}
+                  </button>
+                  <a href="${tr.downloadUrl}" download class="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 font-semibold text-[10px] transition">
+                    ⬇ MP4
+                  </a>
+                </div>
+              ` : '<span class="text-[10px] text-slate-600">—</span>'}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // 4. Render Segment Time-Mapping Grid for active category (default fixed_table)
+    const segTrack = activeTrack || availTracks.find((t) => t.key === 'fixed_table') || availTracks[0];
+    const segs = segTrack?.segments || cc.segments || [];
+    if (el.cleanCutSegmentsTitle && segTrack) {
+      el.cleanCutSegmentsTitle.textContent = `「${segTrack.code || '01'} ${segTrack.label}」切割合併時間軸對照段（共 ${segs.length} 段，原始時間 ↔ 分類合併時間）：`;
+    }
+    if (el.cleanCutSegmentsList) {
+      el.cleanCutSegmentsList.innerHTML = segs.map((s) => `
+        <button type="button" class="btn-jump-time text-left p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-emerald-500/50 transition cursor-pointer" data-time="${s.rawStart}">
+          <div class="flex items-center justify-between text-[11px] font-bold" style="color:${segTrack?.color || '#34d399'}">
+            <span>連續段 #${s.index}${s.rallyIds?.length ? `（回合 ${s.rallyIds.map((id) => '#' + id).join(', ')}）` : (s.label ? ` · ${escapeHtml(s.label)}` : '')}</span>
+            <span class="font-mono text-slate-400">${s.duration}s</span>
+          </div>
+          <div class="mt-1 font-mono text-[10px] text-slate-400">
+            原始 ${formatTime(s.rawStart)}–${formatTime(s.rawEnd)} ↔ 分類檔 ${formatTime(s.cleanStart)}–${formatTime(s.cleanEnd)}
+          </div>
+        </button>
+      `).join('');
+    }
+  }
+
+  function switchVideoSource(targetMode, seekRawT = null) {
+    const normMode = targetMode === 'clean' ? 'fixed_table' : targetMode;
+    let destTrack = null;
+    if (normMode !== 'raw') {
+      const tracks = state.cleanCut?.categoryTracks || [];
+      destTrack = tracks.find((t) => t.key === normMode && t.available);
+      if (!destTrack && normMode === 'fixed_table' && state.cleanCut?.streamUrl) {
+        destTrack = {
+          key: 'fixed_table', label: '固定球桌主視角', shortLabel: '固定球桌',
+          streamUrl: state.cleanCut.streamUrl, totalDuration: state.cleanCut.cleanDuration,
+          segments: state.cleanCut.segments || [], available: true
+        };
+      }
+      if (!destTrack) {
+        showToast('此視角分類在本片尚未產生可播放檔案', 'warn');
+        return;
+      }
+    }
+
+    const wasPlaying = state.isPlaying;
+    const prevRawT = seekRawT != null
+      ? seekRawT
+      : (isCategorizedPlayback() ? mapCleanToRawTime(el.video.currentTime || 0) : (el.video.currentTime || state.currentTime || 0));
+
+    stopPlayback();
+    state.videoSourceMode = normMode;
+    const targetUrl = destTrack ? destTrack.streamUrl : (state.rawStreamUrl || state.videoUrl);
+    if (targetUrl && el.video.getAttribute('data-active-src') !== targetUrl) {
+      el.video.setAttribute('data-active-src', targetUrl);
+      el.video.src = targetUrl;
+      el.video.load();
+    }
+
+    const destPlayT = destTrack
+      ? (seekRawT != null ? mapRawToCleanTime(prevRawT, destTrack.segments) : (normMode === 'fixed_table' ? mapRawToCleanTime(prevRawT, destTrack.segments) : 0))
+      : prevRawT;
+    const mappedRawTarget = destTrack ? mapCleanToRawTime(destPlayT, destTrack.segments) : prevRawT;
+
+    const applySeek = () => {
+      try { el.video.currentTime = Math.max(0, destPlayT); } catch (_) {}
+      state.currentTime = mappedRawTarget;
+      renderCleanCutUI();
+      renderTimelineMarkers();
+      renderCurrentFrame();
+      if (wasPlaying) startPlayback();
+    };
+    if (el.video.readyState >= 1) {
+      applySeek();
+    } else {
+      el.video.addEventListener('loadedmetadata', applySeek, { once: true });
+    }
+    showToast(
+      destTrack
+        ? `已切換至「${destTrack.code || ''} ${destTrack.label}」（${destTrack.totalDuration}s，共 ${destTrack.segmentCount || destTrack.segments?.length || 1} 段合併）`
+        : '已切回「原始完整轉播影片」',
+      'info'
+    );
+  }
+
   function renderProvenanceBanner() {
     if (!el.provenanceBanner) return;
     const prov = state.dataProvenance;
     const bs = state.bounceSummary || { total: 0, short: 0, long: 0 };
+    const poseOn = !!(state.poseTracking && state.poseTracking.enabled);
+    const bioA = state.poseTracking?.playerBiomechanics?.A;
+    const bioB = state.poseTracking?.playerBiomechanics?.B;
     const orientZh = getResolvedOrientation() === 'horizontal_wtt' ? 'WTT 橫向左右視角' : '自拍直向上下視角';
 
     el.provenanceBanner.classList.remove('hidden');
     el.btnProvenanceUpgradeHd.classList.add('hidden');
 
-    if (prov === 'hd_25fps_ball_tracking') {
+    if (prov === 'hd_25fps_pose_racket_measured' || prov === 'hd_25fps_ball_tracking') {
       el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-emerald-500/35 bg-emerald-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
       el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-emerald-500/20 text-emerald-300 shrink-0';
-      el.provenanceBadge.textContent = '25fps 真實球體彈跳實測';
-      el.provenanceText.textContent = `球桌座標：${orientZh}｜Pass 2 三幀差分已實測 ${bs.total} 次著台彈跳（${bs.short} 次短球 / ${bs.long} 次長球），球速、板數與落點均為實測數據。`;
+      el.provenanceBadge.textContent = poseOn ? 'v3.0 25fps 球體彈跳 ＋ RTMO-s 骨架/球拍實測' : '25fps 真實球體彈跳實測';
+      const poseTxt = poseOn
+        ? `｜RTMO-s 骨架覆蓋率 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%`
+        : '';
+      const cutTxt = state.cleanCut ? `｜已自動切割 ${state.cleanCut.cleanDuration}s 純固定球桌檔` : '';
+      el.provenanceText.textContent = `球桌座標：${orientZh}｜實測 ${bs.total} 次著台彈跳（${bs.short} 短 / ${bs.long} 長）${poseTxt}${cutTxt}`;
     } else if (prov === 'prescan_camera_only') {
       el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-amber-500/40 bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
       el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-amber-500/20 text-amber-300 shrink-0';
       el.provenanceBadge.textContent = '3 秒快掃模式（僅實測鏡頭與重播）';
-      el.provenanceText.textContent = '縮圖僅 ~0.5fps，系統不虛構球速、板數與短長球落點。點擊右側「HD 下載＋25fps 實測」即可取得完整真實數據！';
+      el.provenanceText.textContent = '縮圖僅 ~0.5fps，系統不虛構球速、短長球、骨架或戰略建議。點擊右側「HD 下載＋切割＋骨架實測」即可取得完整實測與教練處方！';
       if (state.youtubeUrl) el.btnProvenanceUpgradeHd.classList.remove('hidden');
     } else if (prov === 'v1_demo') {
       el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-slate-700 bg-slate-900/80 text-xs flex flex-wrap items-center justify-between gap-2';
       el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-slate-800 text-slate-300 shrink-0';
       el.provenanceBadge.textContent = '固定機位互動示範（模擬資料）';
-      el.provenanceText.textContent = '此模式為原版互動教學示範資料。欲檢視真實 AI 辨識結果，請切回「WTT 多視角示範」、貼上 YouTube 連結或上傳影片。';
+      el.provenanceText.textContent = '此模式為原版互動教學示範資料。欲檢視真實 RTMO-s 骨架、球拍與短長球實測，請切回「WTT 多視角示範」或上傳影片。';
     } else {
       el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-cyan-500/35 bg-cyan-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
       el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-cyan-500/20 text-cyan-300 shrink-0';
@@ -523,6 +855,7 @@
     if (res.tableRoi) state.roi = res.tableRoi;
     if (res.scoreboardRoi) state.scoreboardRoi = res.scoreboardRoi;
     if (typeof res.mainCamCoverage === 'number') state.mainCamCoverage = res.mainCamCoverage;
+    if (res.streamUrl) state.rawStreamUrl = res.streamUrl;
 
     state.rallies = (res.rallies || []).map((r, idx) => ({ ...r, id: r.id || idx + 1 }));
     state.replays = (res.replays || []).map((rp, idx) => ({ ...rp, id: rp.id || idx + 1 }));
@@ -530,14 +863,23 @@
     state.scoreEvents = res.scoreEvents || [];
     state.scoreTimeline = res.scoreTimeline || [];
     state.bounceEvents = res.bounceEvents || [];
+    state.impactEvents = res.impactEvents || [];
     state.bounceSummary = res.bounceSummary || {
       total: state.bounceEvents.length,
       short: state.bounceEvents.filter((b) => b.isShort).length,
       long: state.bounceEvents.filter((b) => !b.isShort).length
     };
+    state.poseTracking = res.poseTracking || { enabled: false, poseTimeline: [], playerBiomechanics: {} };
+    state.cleanCut = res.cleanCut || null;
+    state.tacticalAnalytics = res.tacticalAnalytics || null;
+    state.coachingPlaybook = res.coachingPlaybook || null;
     state.energySeries = res.energySeries || [];
     state.ballTracks = res.ballTracks || [];
 
+    // Reset to raw source if clean cut unavailable
+    if (!state.cleanCut) state.videoSourceMode = 'raw';
+
+    renderCleanCutUI();
     renderProvenanceBanner();
     updatePerspectiveUI();
     syncStageCanvasSizes();
@@ -563,21 +905,24 @@
     stopPlayback();
     stopHdLiveScan(false);
     state.mode = 'wtt-demo';
+    state.videoSourceMode = 'raw';
+    state.rawStreamUrl = '/api/videos/demo-wtt/stream';
     state.uploadedVideoId = 'demo-wtt';
     state.youtubeId = null;
     state.currentTime = 0;
     state.perspective = 'A';
     switchStageVisibility('wtt-demo');
-    setModeBadge('WTT 多視角實測模式 (RapidOCR + AI 重播過濾)', 'cyan');
+    setModeBadge('WTT 3.0 骨架＋球拍＋純球桌切割示範', 'cyan');
     el.filenameLabel.textContent = 'WTT 新加坡大滿貫示範：王楚欽 vs 林昀儒 (720p 多機位)';
 
+    el.video.setAttribute('data-active-src', '/api/videos/demo-wtt/stream');
     el.video.src = '/api/videos/demo-wtt/stream';
     el.video.load();
 
     state.isAnalyzing = true;
     state.cancelAnalysis = false;
     el.btnAnalyze.disabled = true;
-    setProgressUI(true, 15, '正在載入 720p WTT 多視角示範與 AI 分析結果...');
+    setProgressUI(true, 15, '正在載入 720p WTT 多視角示範與 v3.0 骨架/球拍/戰略分析...');
 
     try {
       const resp = await fetch(`/api/demo/wtt-broadcast?force=${forceReanalyze}`, { method: 'POST' });
@@ -585,7 +930,8 @@
       const result = data.cached ? data.result : await pollJob(data.jobId);
       if (result) {
         applyAnalysisResult(result);
-        showToast(`WTT 多視角分析完成！OCR 識別 ${result.scoreEvents.length} 次得分，AI 過濾 ${result.replays.length} 段慢動作重播`, 'success');
+        const cutNote = result.cleanCut ? `，已自動切割 ${result.cleanCut.cleanDuration}s 純固定球桌檔` : '';
+        showToast(`SpinLab Pro 3.0 分析完成！識別 ${result.rallies.length} 回合、過濾 ${result.replays.length} 重播${cutNote}`, 'success');
       }
     } catch (err) {
       showToast(`載入 WTT 多視角示範失敗：${err.message}`, 'error');
@@ -695,7 +1041,9 @@
           tableRoi: state.roi,
           scoreboardRoi: state.scoreboardRoi,
           tableOrientation: state.settings.tableOrientation,
-          enableHighFpsTracking: true
+          enableHighFpsTracking: true,
+          enablePoseTracking: state.settings.enablePose,
+          autoCutFixedTable: state.settings.autoCutFixedTable
         })
       });
       if (!resp.ok) {
@@ -708,21 +1056,25 @@
         if (result.downloadedMp4 && result.streamUrl) {
           // Full local HD MP4 playback with pixel-accurate overlays & frame stepping!
           state.mode = 'video';
+          state.videoSourceMode = 'raw';
+          state.rawStreamUrl = result.streamUrl;
           state.uploadedVideoId = null;
           state.videoName = result.videoName || result.youtube?.title || `YouTube HD (${vid})`;
           switchStageVisibility('video');
+          el.video.setAttribute('data-active-src', result.streamUrl);
           el.video.src = result.streamUrl;
           el.video.load();
           el.filenameLabel.textContent = `HD 本機快取：${state.videoName}`;
-          setModeBadge('YouTube HD 滿血 OCR + AI 重播過濾', 'emerald');
+          setModeBadge('YouTube HD 3.0 骨架＋球拍＋純球桌切割', 'emerald');
           applyAnalysisResult(result);
           showToast(
-            `YouTube HD 深度分析完成！RapidOCR 辨識 ${result.scoreEvents.length} 次得分、${result.rallies.length} 個實戰回合，自動過濾 ${result.replays.length} 段重播！`,
+            `YouTube HD 深度分析完成！辨識 ${result.rallies.length} 回合、過濾 ${result.replays.length} 重播${result.cleanCut ? '，已自動輸出純固定球桌連續檔！' : '！'}`,
             'success'
           );
         } else {
           // Graceful fallback to YouTube IFrame + Storyboard AI Pre-Scan
           state.mode = 'youtube';
+          state.videoSourceMode = 'raw';
           state.videoName = result.youtube?.title || `YouTube WTT (${vid})`;
           switchStageVisibility('youtube');
           mountYouTubePlayer(vid);
@@ -751,6 +1103,10 @@
     stopHdLiveScan(false);
     if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
     state.videoUrl = URL.createObjectURL(file);
+    state.rawStreamUrl = state.videoUrl;
+    state.videoSourceMode = 'raw';
+    state.cleanCut = null;
+    state.poseTracking = { enabled: false, poseTimeline: [], playerBiomechanics: {} };
     state.uploadedFile = file;
     state.uploadedVideoId = null;
     state.youtubeId = null;
@@ -759,8 +1115,10 @@
     state.currentTime = 0;
 
     switchStageVisibility('video');
+    el.video.setAttribute('data-active-src', state.videoUrl);
     el.video.src = state.videoUrl;
     el.video.load();
+    renderCleanCutUI();
     el.filenameLabel.textContent = `已載入：${file.name}`;
     setModeBadge('本機影片 AI 模式', 'emerald');
 
@@ -911,7 +1269,7 @@
         state.uploadedVideoId = upData.videoId;
       }
 
-      setProgressUI(true, 10, '啟動後端計分板 OCR + 重播過濾 + 25fps 球體彈跳追蹤引擎...');
+      setProgressUI(true, 10, '啟動 SpinLab Pro 3.0 引擎（OCR+重播 → 25fps 彈跳旋轉 → RTMO-s 骨架/球拍 → 純固定球桌切割）...');
       const anResp = await fetch('/api/analyze/video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -925,7 +1283,9 @@
           sampleFps: state.settings.fps,
           maxDuration: 240,
           enableOcr: true,
-          enableHighFpsTracking: true
+          enableHighFpsTracking: true,
+          enablePoseTracking: state.settings.enablePose,
+          autoCutFixedTable: state.settings.autoCutFixedTable
         })
       });
       if (!anResp.ok) throw new Error('啟動分析任務失敗');
@@ -933,8 +1293,9 @@
       const result = await pollJob(jobId);
       if (result) {
         applyAnalysisResult(result);
+        const cutMsg = result.cleanCut ? `，已輸出 ${result.cleanCut.cleanDuration}s 純固定球桌檔` : '';
         showToast(
-          `AI 深度分析完成！偵測 ${result.rallies.length} 個實戰回合，過濾 ${result.replays.length} 段重播，辨識 ${result.scoreEvents.length} 次得分跳動！`,
+          `SpinLab Pro 3.0 分析完成！偵測 ${result.rallies.length} 回合、過濾 ${result.replays.length} 重播${cutMsg}`,
           'success'
         );
       }
@@ -1316,6 +1677,209 @@
     }
   }
 
+  const COCO_BONES = [
+    [0, 1], [0, 2], [1, 3], [2, 4],
+    [5, 6], [5, 7], [7, 9], [6, 8], [8, 10],
+    [5, 11], [6, 12], [11, 12],
+    [11, 13], [13, 15], [12, 14], [14, 16]
+  ];
+
+  function drawPoseAndRacketOverlay(ctx, t, w, h) {
+    const tl = state.poseTracking?.poseTimeline;
+    if (!tl || !tl.length) return;
+    if (!state.settings.showSkeleton && !state.settings.showRacket) return;
+
+    // Binary search nearest bracketing keyframes around raw timestamp t
+    let lo = 0, hi = tl.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tl[mid].t < t) lo = mid + 1;
+      else hi = mid;
+    }
+    const f1 = tl[lo];
+    const f0 = lo > 0 ? tl[lo - 1] : f1;
+    const minDist = Math.min(Math.abs(t - f0.t), Math.abs(t - f1.t));
+    if (minDist > 0.35) return;
+
+    const span = f1.t - f0.t;
+    const alpha = (span > 0.005 && span <= 0.42 && t >= f0.t && t <= f1.t) ? (t - f0.t) / span : (Math.abs(t - f0.t) <= Math.abs(t - f1.t) ? 0 : 1);
+
+    const palette = {
+      A: { bone: '#22d3ee', joint: '#e0f2fe', arm: '#34d399', labelBg: 'rgba(8,47,73,0.86)', name: shortPlayerName(state.players.A) },
+      B: { bone: '#fb923c', joint: '#ffedd5', arm: '#f43f5e', labelBg: 'rgba(67,20,7,0.86)', name: shortPlayerName(state.players.B) }
+    };
+
+    const phaseColors = {
+      backswing: 'rgba(56,189,248,0.85)',
+      forward: 'rgba(251,191,36,0.92)',
+      contact: 'rgba(244,63,94,0.98)',
+      follow_through: 'rgba(192,132,252,0.85)',
+      ready: 'rgba(148,163,184,0.55)'
+    };
+
+    ['A', 'B'].forEach((side) => {
+      const p0 = f0.players?.[side];
+      const p1 = f1.players?.[side];
+      const pRef = alpha < 0.5 ? (p0 || p1) : (p1 || p0);
+      if (!pRef || !pRef.kpts) return;
+      const col = palette[side];
+
+      // Smoothly interpolate 17 COCO keypoints
+      const kpts = pRef.kpts.map((kp, idx) => {
+        const k0 = p0?.kpts?.[idx];
+        const k1 = p1?.kpts?.[idx];
+        if (k0 && k1 && k0[2] >= 0.2 && k1[2] >= 0.2) {
+          return [
+            (k0[0] + (k1[0] - k0[0]) * alpha) * w,
+            (k0[1] + (k1[1] - k0[1]) * alpha) * h,
+            Math.min(k0[2], k1[2])
+          ];
+        }
+        return [kp[0] * w, kp[1] * h, kp[2]];
+      });
+
+      // 1. Dual-Player Skeleton Layer
+      if (state.settings.showSkeleton) {
+        ctx.save();
+        // Center-of-Mass vertical plumb line from mid-hip
+        if (pRef.hipCenter) {
+          const hx = pRef.hipCenter[0] * w, hy = pRef.hipCenter[1] * h;
+          ctx.strokeStyle = side === 'A' ? 'rgba(34,211,238,0.35)' : 'rgba(251,146,60,0.35)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(hx, hy - 14);
+          ctx.lineTo(hx, hy + 68);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Draw bones (highlight dominant playing arm!)
+        const isLeftDom = pRef.domHand === 'left';
+        COCO_BONES.forEach(([a, b]) => {
+          const ka = kpts[a], kb = kpts[b];
+          if (!ka || !kb || ka[2] < 0.24 || kb[2] < 0.24) return;
+          const isPlayArm = isLeftDom
+            ? ((a === 5 && b === 7) || (a === 7 && b === 9))
+            : ((a === 6 && b === 8) || (a === 8 && b === 10));
+          ctx.beginPath();
+          ctx.moveTo(ka[0], ka[1]);
+          ctx.lineTo(kb[0], kb[1]);
+          ctx.strokeStyle = isPlayArm ? col.arm : col.bone;
+          ctx.lineWidth = isPlayArm ? 3.2 : 2.1;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        });
+
+        // Draw joints
+        kpts.forEach((kp, idx) => {
+          if (kp[2] < 0.24) return;
+          if (idx >= 1 && idx <= 4) return; // keep head clean (draw nose only)
+          const isPlayWrist = (isLeftDom && idx === 9) || (!isLeftDom && idx === 10);
+          ctx.beginPath();
+          ctx.arc(kp[0], kp[1], isPlayWrist ? 4.8 : (idx === 0 ? 4.2 : 3.0), 0, Math.PI * 2);
+          ctx.fillStyle = isPlayWrist ? '#fbbf24' : col.joint;
+          ctx.fill();
+          ctx.strokeStyle = col.bone;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        });
+
+        // Live Knee / Elbow Biomechanics Mini Pill above head
+        if (state.settings.showLabels && pRef.bbox) {
+          const bx = pRef.bbox[0] * w;
+          const by = Math.max(18, pRef.bbox[1] * h - 6);
+          const handZh = pRef.domHand === 'left' ? '左手' : '右手';
+          const kneeStr = pRef.kneeDeg != null ? `膝${Math.round(pRef.kneeDeg)}°` : '';
+          const elbowStr = pRef.elbowDeg != null ? `肘${Math.round(pRef.elbowDeg)}°` : '';
+          const pillTxt = `${col.name} (${handZh}) ${kneeStr} ${elbowStr}`.trim();
+          ctx.font = '600 10px Inter, Noto Sans TC, sans-serif';
+          const tw = ctx.measureText(pillTxt).width + 10;
+          const px = Math.min(w - tw - 4, Math.max(4, bx));
+          ctx.fillStyle = col.labelBg;
+          ctx.strokeStyle = col.bone;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(px, by - 14, tw, 17, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(pillTxt, px + 5, by - 2);
+        }
+        ctx.restore();
+      }
+
+      // 2. Hand Box + Racket Blade + Multi-Phase Gradient Swing Arc Layer
+      if (state.settings.showRacket) {
+        ctx.save();
+
+        // Draw RTMDet-Nano-Hand bounding box if detected
+        if (pRef.handBox) {
+          const [hx1, hy1, hx2, hy2] = pRef.handBox;
+          ctx.strokeStyle = 'rgba(52,211,153,0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 2]);
+          ctx.strokeRect(hx1 * w, hy1 * h, (hx2 - hx1) * w, (hy2 - hy1) * h);
+          ctx.setLineDash([]);
+        }
+
+        // Draw 0.70s Swing Arc Trail from recent racket positions
+        const trail = [];
+        for (let k = Math.max(0, lo - 14); k <= lo; k++) {
+          const fk = tl[k];
+          if (!fk || fk.t > t || t - fk.t > 0.72) continue;
+          const rk = fk.players?.[side]?.racket;
+          if (rk) trail.push({ x: rk.x * w, y: rk.y * h, t: fk.t, phase: rk.phase });
+        }
+        if (trail.length > 1) {
+          for (let i = 1; i < trail.length; i++) {
+            const aPt = trail[i - 1], bPt = trail[i];
+            if (bPt.t - aPt.t > 0.28) continue;
+            const frac = i / trail.length;
+            ctx.beginPath();
+            ctx.moveTo(aPt.x, aPt.y);
+            ctx.lineTo(bPt.x, bPt.y);
+            ctx.strokeStyle = phaseColors[bPt.phase] || 'rgba(251,191,36,0.8)';
+            ctx.globalAlpha = 0.25 + frac * 0.75;
+            ctx.lineWidth = 1.8 + frac * 3.0;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1.0;
+        }
+
+        // Draw current interpolated Racket Blade Oval + Tilt Indicator
+        const r0 = p0?.racket, r1 = p1?.racket;
+        const rkCur = pRef.racket;
+        if (rkCur) {
+          const rx = (r0 && r1 ? (r0.x + (r1.x - r0.x) * alpha) : rkCur.x) * w;
+          const ry = (r0 && r1 ? (r0.y + (r1.y - r0.y) * alpha) : rkCur.y) * h;
+          const radAng = ((rkCur.angleDeg || 0) * Math.PI) / 180;
+
+          ctx.translate(rx, ry);
+          ctx.rotate(radAng);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 10, 7, 0, 0, Math.PI * 2);
+          ctx.fillStyle = rkCur.blade ? 'rgba(244,63,94,0.78)' : 'rgba(251,191,36,0.45)';
+          ctx.fill();
+          ctx.strokeStyle = rkCur.blade ? '#ffffff' : '#fbbf24';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+          if (state.settings.showLabels && (rkCur.speedMs >= 0.8 || rkCur.blade)) {
+            const sideTag = rkCur.side ? `${rkCur.side}·` : '';
+            const rkTxt = `拍 ${sideTag}${rkCur.speedMs ? rkCur.speedMs.toFixed(1) + 'm/s' : ''}`;
+            ctx.font = '700 9.5px Inter, Noto Sans TC, sans-serif';
+            ctx.fillStyle = '#fde68a';
+            ctx.fillText(rkTxt, rx + 11, ry - 6);
+          }
+        }
+        ctx.restore();
+      }
+    });
+  }
+
   function renderOverlayCanvas(t) {
     const ctx = el.overlayCanvas.getContext('2d');
     const w = el.overlayCanvas.width;
@@ -1338,7 +1902,6 @@
         ctx.setLineDash([]);
 
         if (orient === 'horizontal_wtt') {
-          // Vertical Center Net (rx = 0.50)
           ctx.strokeStyle = 'rgba(248,250,252,0.55)';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
@@ -1346,7 +1909,6 @@
           ctx.lineTo(rx + rw * 0.5, ry + rh + 4);
           ctx.stroke();
 
-          // Short / Long depth dividers (rx = 0.25 & rx = 0.75)
           ctx.strokeStyle = 'rgba(251,191,36,0.38)';
           ctx.lineWidth = 1;
           ctx.setLineDash([3, 3]);
@@ -1358,7 +1920,6 @@
           });
           ctx.setLineDash([]);
 
-          // Horizontal FH/Mid/BH lane lines
           ctx.strokeStyle = 'rgba(34,211,238,0.22)';
           for (let r = 1; r <= 2; r++) {
             ctx.beginPath();
@@ -1367,7 +1928,6 @@
             ctx.stroke();
           }
 
-          // Subtle zone cues along top border
           ctx.fillStyle = 'rgba(226,232,240,0.72)';
           ctx.font = '600 9px Inter, sans-serif';
           ctx.textAlign = 'center';
@@ -1379,7 +1939,6 @@
           ctx.fillStyle = 'rgba(226,232,240,0.72)';
           ctx.fillText('長球', rx + rw * 0.875, lblY);
         } else {
-          // Vertical behind-table: Horizontal center net (ry = 0.50) + Short/Long dividers (ry = 0.25, 0.75)
           ctx.strokeStyle = 'rgba(248,250,252,0.55)';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
@@ -1409,6 +1968,9 @@
         ctx.restore();
       }
 
+      // 1B. Multi-Player RTMO-s Skeleton + Hand + Racket Blade + Swing Arc Layer
+      drawPoseAndRacketOverlay(ctx, t, w, h);
+
       // 2. Scoreboard OCR ROI Box
       if ((state.settings.showScoreboardBox && state.mode !== 'v1-demo') || state.editTarget === 'scoreboard') {
         const sx = state.scoreboardRoi.x * w;
@@ -1427,7 +1989,7 @@
         ctx.restore();
       }
 
-      // 3. Ball Trajectory & Real 25fps Table Bounce Rings
+      // 3. Ball Trajectory, Real 25fps Table Bounce Rings (with Spin Tag), and Impact Starbursts
       const recent = state.ballTracks.filter((b) => b.t <= t && b.t >= t - 1.0);
       if (state.settings.showTrajectory && recent.length > 1) {
         ctx.save();
@@ -1445,7 +2007,6 @@
         ctx.restore();
       }
 
-      // Highlight real detected table bounces (Cyan = Short Ball 短球, Amber = Long Ball 長球)
       const recentBounces = (state.bounceEvents || []).filter((b) => b.t <= t && b.t >= t - 1.5);
       if (state.settings.showTrajectory && recentBounces.length) {
         ctx.save();
@@ -1464,10 +2025,39 @@
           ctx.fillStyle = ringColor;
           ctx.fill();
           if (state.settings.showLabels && age < 0.95) {
-            const bTag = `${b.isShort ? '短' : '長'}·${b.zone}`;
+            const spinShort = b.spinType === 'heavy_topspin' ? '·強上旋' : b.spinType === 'backspin_push' ? '·下旋' : '';
+            const bTag = `${b.isShort ? '短' : '長'}·${b.zone}${spinShort}`;
             ctx.font = '700 10px Inter, Noto Sans TC, sans-serif';
             ctx.fillStyle = b.isShort ? '#67e8f9' : '#fde68a';
             ctx.fillText(bTag, bx + 9, by + 4);
+          }
+        });
+        ctx.restore();
+      }
+
+      // Impact Starbursts (Racket-Ball Contact Timing!)
+      const recentImpacts = (state.impactEvents || []).filter((imp) => imp.t <= t && imp.t >= t - 0.75);
+      if ((state.settings.showTrajectory || state.settings.showRacket) && recentImpacts.length) {
+        ctx.save();
+        recentImpacts.forEach((imp) => {
+          const age = Math.max(0, t - imp.t);
+          const alpha = Math.max(0.15, 1 - age / 0.75);
+          const ix = imp.x * w, iy = imp.y * h;
+          const col = imp.timing === 'rising' ? `rgba(52,211,153,${alpha})` : imp.timing === 'falling' ? `rgba(244,63,94,${alpha})` : `rgba(56,189,248,${alpha})`;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.0;
+          const rIn = 4, rOut = 10 + age * 8;
+          for (let s = 0; s < 6; s++) {
+            const ang = (s * Math.PI) / 3;
+            ctx.beginPath();
+            ctx.moveTo(ix + Math.cos(ang) * rIn, iy + Math.sin(ang) * rIn);
+            ctx.lineTo(ix + Math.cos(ang) * rOut, iy + Math.sin(ang) * rOut);
+            ctx.stroke();
+          }
+          if (state.settings.showLabels && age < 0.55 && imp.timingLabel) {
+            ctx.font = '700 9.5px Inter, Noto Sans TC, sans-serif';
+            ctx.fillStyle = imp.timing === 'rising' ? '#6ee7b7' : imp.timing === 'falling' ? '#fda4af' : '#7dd3fc';
+            ctx.fillText(`✦ ${imp.timingLabel}`, ix + 10, iy - 6);
           }
         });
         ctx.restore();
@@ -1507,7 +2097,7 @@
 
     // 4. Replay On-Stage Warning Banner (clear visual cue when scrubbing into a replay!)
     const activeReplay = state.replays.find((rp) => t >= rp.start && t <= rp.end);
-    if (activeReplay && state.mode !== 'youtube') {
+    if (activeReplay && state.mode !== 'youtube' && state.videoSourceMode !== 'clean' && state.videoSourceMode !== 'fixed_table') {
       ctx.save();
       ctx.fillStyle = 'rgba(190, 18, 60, 0.88)';
       ctx.beginPath();
@@ -1551,28 +2141,35 @@
   }
 
   function renderCurrentFrame() {
-    let t = state.currentTime;
+    let playT = state.currentTime;
+    let rawT = state.currentTime;
+    const isCat = isCategorizedPlayback();
+
     if (state.mode === 'wtt-demo' || state.mode === 'video') {
-      t = el.video.currentTime || 0;
+      playT = el.video.currentTime || 0;
+      rawT = isCat ? mapCleanToRawTime(playT) : playT;
     } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
-      t = state.ytPlayer.getCurrentTime() || state.currentTime;
+      playT = state.ytPlayer.getCurrentTime() || state.currentTime;
+      rawT = playT;
     }
-    state.currentTime = t;
-    el.timeCurrent.textContent = formatTime(t);
-    el.timeDuration.textContent = formatTime(state.duration);
-    const pct = state.duration > 0 ? Math.min(100, Math.max(0, (t / state.duration) * 100)) : 0;
+
+    state.currentTime = rawT;
+    const activeDur = getActiveDuration();
+    el.timeCurrent.textContent = isCat ? `${formatTime(playT)} (原 ${formatTime(rawT)})` : formatTime(playT);
+    el.timeDuration.textContent = formatTime(activeDur);
+    const pct = activeDur > 0 ? Math.min(100, Math.max(0, (playT / activeDur) * 100)) : 0;
     el.timelinePlayhead.style.left = `${pct}%`;
     el.replayPlayhead.style.left = `${pct}%`;
 
     if (state.mode === 'v1-demo') {
       const ctx = el.demoCanvas.getContext('2d');
-      renderV1DemoCourt(ctx, el.demoCanvas.width, el.demoCanvas.height, t);
+      renderV1DemoCourt(ctx, el.demoCanvas.width, el.demoCanvas.height, rawT);
     }
-    renderOverlayCanvas(t);
+    renderOverlayCanvas(rawT);
   }
 
   // ==========================================
-  // 11. PLAYBACK ENGINE (With Auto-Skip AI Replays!)
+  // 11. PLAYBACK ENGINE (With Auto-Skip AI Replays & Categorized-Cut Sync!)
   // ==========================================
   function updatePlayButtonUI() {
     el.iconPlayPause.setAttribute('data-lucide', state.isPlaying ? 'pause' : 'play');
@@ -1587,19 +2184,20 @@
       if (!state.isPlaying) return;
       const dt = (now - state.lastFrameTs) / 1000;
       state.lastFrameTs = now;
+      const isCat = isCategorizedPlayback();
 
       if (state.mode === 'v1-demo') {
         state.currentTime += dt * state.playbackRate;
         if (state.currentTime >= state.duration) state.currentTime = 0;
       } else if (state.mode === 'wtt-demo' || state.mode === 'video') {
         if (el.video.ended) { stopPlayback(); return; }
-        state.currentTime = el.video.currentTime;
+        state.currentTime = isCat ? mapCleanToRawTime(el.video.currentTime) : el.video.currentTime;
       } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.getCurrentTime === 'function') {
         state.currentTime = state.ytPlayer.getCurrentTime() || 0;
       }
 
-      // Auto-skip AI-detected replays if enabled!
-      if (state.skipReplaysOnPlay && state.replays.length) {
+      // Auto-skip AI-detected replays only when playing raw video!
+      if (!isCat && state.skipReplaysOnPlay && state.replays.length) {
         const hitReplay = state.replays.find((rp) => state.currentTime >= rp.start + 0.15 && state.currentTime < rp.end - 0.15);
         if (hitReplay) {
           jumpToTime(hitReplay.end + 0.1);
@@ -1637,13 +2235,39 @@
     updatePlayButtonUI();
   }
 
-  function jumpToTime(sec) {
-    const clamped = Math.max(0, Math.min(state.duration || 9999, sec));
-    state.currentTime = clamped;
+  function jumpToTime(rawSec, isAlreadyPlaySpace = false) {
+    const activeTrack = getActiveCategoryTrack();
+    const isCat = isCategorizedPlayback();
+    // If jumping to a raw timestamp that does NOT exist in the active auxiliary category track,
+    // gracefully switch to fixed_table (if inside a rally) or raw so playback seeks accurately!
+    if (isCat && !isAlreadyPlaySpace && !hasRawTimeInActiveTrack(rawSec)) {
+      const ft = (state.cleanCut?.categoryTracks || []).find((t) => t.key === 'fixed_table' && t.available);
+      const inFt = ft && (ft.segments || []).some((s) => rawSec >= s.rawStart - 0.2 && rawSec <= s.rawEnd + 0.2);
+      switchVideoSource(inFt ? 'fixed_table' : 'raw', rawSec);
+      return;
+    }
+
+    let playSec = rawSec;
+    let mappedRaw = rawSec;
+
+    if (isCat && activeTrack) {
+      if (isAlreadyPlaySpace) {
+        playSec = Math.max(0, Math.min(activeTrack.totalDuration || 9999, rawSec));
+        mappedRaw = mapCleanToRawTime(playSec);
+      } else {
+        mappedRaw = Math.max(0, Math.min(state.duration || 9999, rawSec));
+        playSec = mapRawToCleanTime(mappedRaw);
+      }
+    } else {
+      mappedRaw = Math.max(0, Math.min(state.duration || 9999, rawSec));
+      playSec = mappedRaw;
+    }
+
+    state.currentTime = mappedRaw;
     if ((state.mode === 'wtt-demo' || state.mode === 'video') && el.video.src) {
-      el.video.currentTime = clamped;
+      el.video.currentTime = playSec;
     } else if (state.mode === 'youtube' && state.ytPlayer && typeof state.ytPlayer.seekTo === 'function') {
-      state.ytPlayer.seekTo(clamped, true);
+      state.ytPlayer.seekTo(playSec, true);
     }
     renderCurrentFrame();
   }
@@ -1726,6 +2350,8 @@
     el.p3Use.textContent = m.measuredTotal ? `${m.phases.rally.useRate}%` : '--';
     setGrade(el.p3Grade, m.phases.rally.winRate, 50, m.phases.rally.decided);
 
+    renderCoachingRoom();
+    renderBiomechanicsTab();
     renderThreePhaseChart(m);
     renderDiagnosis(m);
     renderMomentumAndAudit();
@@ -1736,55 +2362,457 @@
     generateReportText(m);
   }
 
+  function renderCoachingRoom() {
+    if (!el.coachQualityText) return;
+    const cb = state.coachingPlaybook;
+    if (!cb || !cb.ready || !cb.playerProfile) {
+      el.coachQualityBanner.className = 'rounded-xl px-3.5 py-2.5 border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200 flex items-center gap-2';
+      el.coachQualityText.textContent = cb?.dataQualityNote || '目前模式為輕量預掃描或尚未實測球體與骨架，請執行「HD 下載＋切割＋骨架實測」或上傳影片以解鎖完整 AI 戰略建議與打法處方。';
+      el.coachArchetypeSubtitle.textContent = '待 25fps 球體與骨架實測';
+      el.coachHandednessBadge.textContent = '--';
+      el.coachRadarLegend.innerHTML = '';
+      el.coachBottlenecksList.innerHTML = '<div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400">尚未執行 25fps 球體與 RTMO-s 骨架實測，系統拒絕虛構戰略與打法建議。</div>';
+      el.coachStrategyGrid.innerHTML = '';
+      el.coachDrillsList.innerHTML = '';
+      if (state.charts.coachRadar) { state.charts.coachRadar.destroy(); state.charts.coachRadar = null; }
+      return;
+    }
+
+    el.coachQualityBanner.className = 'rounded-xl px-3.5 py-2.5 border border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-200 flex items-center gap-2';
+    el.coachQualityText.textContent = cb.dataQualityNote;
+
+    const prof = cb.playerProfile;
+    el.coachArchetypeSubtitle.textContent = prof.archetype || '--';
+    el.coachHandednessBadge.textContent = `${shortPlayerName(state.players.A)}：${prof.handednessA || '--'} ｜ ${shortPlayerName(state.players.B)}：${prof.handednessB || '--'}`;
+
+    // 1. 6-Dimension Radar Chart
+    const radarItems = prof.radar || [];
+    const radarCanvas = $('chart-coach-radar');
+    if (radarCanvas && radarItems.length) {
+      const ctx = radarCanvas.getContext('2d');
+      if (state.charts.coachRadar) state.charts.coachRadar.destroy();
+      state.charts.coachRadar = new Chart(ctx, {
+        type: 'radar',
+        data: {
+          labels: radarItems.map((x) => x.label),
+          datasets: [{
+            label: `${shortPlayerName(state.players.A)} 戰力評分`,
+            data: radarItems.map((x) => x.score != null ? x.score : 0),
+            backgroundColor: 'rgba(34,211,238,0.22)',
+            borderColor: '#22d3ee',
+            borderWidth: 2,
+            pointBackgroundColor: '#34d399',
+            pointBorderColor: '#0f172a',
+            pointRadius: 3.5
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            r: {
+              min: 0,
+              max: 100,
+              ticks: { stepSize: 25, display: false },
+              grid: { color: 'rgba(71,85,105,0.45)' },
+              angleLines: { color: 'rgba(71,85,105,0.45)' },
+              pointLabels: { color: '#cbd5e1', font: { size: 11, weight: '600' } }
+            }
+          },
+          plugins: { legend: { display: false } }
+        }
+      });
+
+      el.coachRadarLegend.innerHTML = radarItems.map((x) => {
+        const sc = x.score != null ? x.score : '--';
+        const tone = x.score == null ? 'text-slate-500' : x.score >= 78 ? 'text-emerald-300' : x.score >= 58 ? 'text-cyan-300' : 'text-amber-300';
+        return `<div class="px-2 py-1 rounded bg-slate-950/90 border border-slate-800 flex items-center justify-between"><span class="text-slate-400 font-sans">${escapeHtml(x.label)}</span><span class="font-bold ${tone}">${sc}</span></div>`;
+      }).join('');
+    }
+
+    // 2. Root-Cause Bottlenecks (with clickable replay buttons!)
+    const sevStyle = {
+      high: { border: 'border-rose-500/40 bg-rose-500/10', badge: 'bg-rose-500/20 text-rose-300', label: '優先突破' },
+      medium: { border: 'border-amber-500/35 bg-amber-500/10', badge: 'bg-amber-500/20 text-amber-300', label: '重點優化' },
+      info: { border: 'border-emerald-500/35 bg-emerald-500/10', badge: 'bg-emerald-500/20 text-emerald-300', label: '整體良好' }
+    };
+    el.coachBottlenecksList.innerHTML = (cb.bottlenecks || []).map((b) => {
+      const st = sevStyle[b.severity] || sevStyle.info;
+      const rallyBtns = (b.rallyIds || []).map((rid) => {
+        const rObj = state.rallies.find((x) => x.id === rid);
+        if (!rObj) return '';
+        return `<button type="button" class="btn-jump-time inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/35 text-[10px] font-mono cursor-pointer transition" data-time="${rObj.start}">▶ 回放 R#${rid} (${formatTime(rObj.start)})</button>`;
+      }).join('');
+      return `
+        <div class="p-3 rounded-xl border ${st.border} space-y-1.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-1.5">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${st.badge}">${st.label}</span>
+              <span class="text-[10px] text-slate-400">${escapeHtml(b.category)}</span>
+            </div>
+            <div class="flex items-center gap-1 flex-wrap">${rallyBtns}</div>
+          </div>
+          <div class="text-xs font-bold text-white">${escapeHtml(b.title)}</div>
+          <div class="text-[11px] font-mono text-cyan-200/90">${escapeHtml(b.evidence)}</div>
+          <p class="text-[11px] text-slate-300 leading-relaxed">${escapeHtml(b.explanation)}</p>
+        </div>
+      `;
+    }).join('');
+
+    // 3. Match Strategy Playbook (4 Cards)
+    const ms = cb.matchStrategy || {};
+    const stratCards = [
+      { key: 'servePlan', icon: 'target', color: 'text-cyan-300 border-cyan-500/30', pills: ms.servePlan?.targetZones },
+      { key: 'receivePlan', icon: 'shield', color: 'text-amber-300 border-amber-500/30', pills: ms.receivePlan?.priorityOrder },
+      { key: 'rallyPatterns', icon: 'git-branch', color: 'text-emerald-300 border-emerald-500/30', pills: ms.rallyPatterns?.keyCombos },
+      { key: 'clutchPlan', icon: 'flame', color: 'text-rose-300 border-rose-500/30', pills: [] }
+    ];
+    el.coachStrategyGrid.innerHTML = stratCards.map((sc) => {
+      const item = ms[sc.key];
+      if (!item) return '';
+      const pillsHtml = (sc.pills || []).length
+        ? `<div class="flex flex-wrap gap-1 pt-2">${sc.pills.map((p) => `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-200">${escapeHtml(p)}</span>`).join('')}</div>`
+        : '';
+      return `
+        <div class="studio-subcard rounded-xl p-3.5 border ${sc.color} flex flex-col justify-between gap-2">
+          <div class="space-y-1.5">
+            <h4 class="text-xs font-bold ${sc.color.split(' ')[0]} flex items-center gap-1.5">
+              <i data-lucide="${sc.icon}" class="w-3.5 h-3.5"></i>
+              <span>${escapeHtml(item.title)}</span>
+            </h4>
+            <p class="text-[11px] text-slate-300 leading-relaxed">${escapeHtml(item.recommendation)}</p>
+          </div>
+          ${pillsHtml}
+        </div>
+      `;
+    }).join('');
+
+    // 4. Biomechanics & Multi-Ball Training Drills
+    el.coachDrillsList.innerHTML = (cb.playstyleAndDrills || []).map((d, idx) => `
+      <div class="studio-subcard rounded-xl p-3.5 border border-slate-800 space-y-1.5">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span class="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 text-[10px] font-bold">課表 #${idx + 1} · ${escapeHtml(d.focus)}</span>
+          <span class="text-[10px] font-mono text-amber-300">${escapeHtml(d.volume)}</span>
+        </div>
+        <div class="text-xs font-bold text-white">${escapeHtml(d.title)}</div>
+        <div class="text-[11px] font-mono text-emerald-300">${escapeHtml(d.metricRef)}</div>
+        <p class="text-[11px] text-slate-300 leading-relaxed">動作要領：${escapeHtml(d.cue)}</p>
+      </div>
+    `).join('');
+
+    lucide.createIcons();
+  }
+
+  function renderBiomechanicsTab() {
+    if (!el.biomechPlayersGrid) return;
+    const pose = state.poseTracking || {};
+    const tac = state.tacticalAnalytics || {};
+    const bioA = pose.playerBiomechanics?.A;
+    const bioB = pose.playerBiomechanics?.B;
+
+    if (!pose.enabled || (!bioA && !bioB)) {
+      el.biomechStatusBar.innerHTML = `<span class="text-amber-300">尚未啟用或未偵測到 RTMO-s 雙人骨架（${escapeHtml(pose.reason || '請執行 HD 下載＋切割＋骨架實測或上傳影片')}）</span>`;
+      el.biomechPlayersGrid.innerHTML = '<div class="col-span-full p-6 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400 text-center">請上傳比賽影片或執行「HD 下載＋切割＋骨架實測」以啟動 RTMO-s 17 關節點骨架、RTMDet-Nano-Hand 手部與球拍追蹤。</div>';
+    } else {
+      el.biomechStatusBar.innerHTML = `
+        <span class="font-semibold text-cyan-200">${escapeHtml(pose.engine || 'RTMO-s + Hand + Racket')} · 採樣 ${pose.sampleFps || '--'} fps（共 ${pose.analyzedFrames || 0} 實戰影格）</span>
+        <span class="text-[11px] text-slate-300">畫布已同步繪製雙人 17 點骨架、手部偵測框、球拍傾角與揮拍軌跡弧線</span>
+      `;
+
+      const renderPlayerCard = (side, name, bio, accent) => {
+        if (!bio) return '';
+        const depth = bio.stanceDepth || {};
+        const nearP = depth.nearPct ?? 0, midP = depth.midPct ?? 0, farP = depth.farPct ?? 0;
+        const fhP = bio.forehandPct, bhP = bio.backhandPct;
+        const kneeTone = bio.avgKneeFlexionDeg == null ? 'text-slate-400' : (bio.avgKneeFlexionDeg <= 150 ? 'text-emerald-300' : 'text-amber-300');
+        return `
+          <div class="studio-subcard rounded-xl p-4 border ${accent.border} space-y-3">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 class="text-sm font-bold ${accent.title}">${escapeHtml(name)}</h3>
+                <p class="text-[11px] text-slate-400">骨架覆蓋 ${bio.poseCoveragePct ?? 0}% · 手部偵測 ${bio.handDetectionPct ?? 0}% · 球拍膠皮辨識 ${bio.racketBladeDetectPct ?? 0}%</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-bold ${accent.pill}">${escapeHtml(bio.dominantHandLabel || '自動判定')}</span>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
+              <div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
+                <div class="text-[10px] text-slate-400 font-sans">動能鏈發力分數</div>
+                <div class="text-base font-bold text-emerald-300">${bio.kineticChainScore != null ? bio.kineticChainScore + ' / 100' : '--'}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
+                <div class="text-[10px] text-slate-400 font-sans">峰值 / 平均拍速</div>
+                <div class="text-base font-bold text-amber-300">${bio.peakRacketSpeedMs != null ? bio.peakRacketSpeedMs + ' m/s' : '--'}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
+                <div class="text-[10px] text-slate-400 font-sans">膝屈曲角 (理想≤148°)</div>
+                <div class="text-base font-bold ${kneeTone}">${bio.avgKneeFlexionDeg != null ? bio.avgKneeFlexionDeg + '°' : '--'}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
+                <div class="text-[10px] text-slate-400 font-sans">肘角 / 波動標準差</div>
+                <div class="text-sm font-bold text-slate-100">${bio.avgElbowAngleDeg != null ? `${bio.avgElbowAngleDeg}° (±${bio.elbowAngleStdDeg ?? '--'})` : '--'}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
+                <div class="text-[10px] text-slate-400 font-sans">步法跑動總距離</div>
+                <div class="text-sm font-bold text-cyan-300">${bio.footworkDistanceM != null ? bio.footworkDistanceM + ' m' : '--'}</div>
+              </div>
+              <div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800">
+                <div class="text-[10px] text-slate-400 font-sans">擊球平均回位時間</div>
+                <div class="text-sm font-bold text-slate-100">${bio.avgRecoverySec != null ? bio.avgRecoverySec + ' s' : '--'}</div>
+              </div>
+            </div>
+
+            <!-- Kinetic Chain Cascade: Shoulder -> Elbow -> Wrist -> Racket -->
+            <div class="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px]">
+              <div class="text-slate-400 mb-1">Frontiers 2025 動能鏈速度傳導 (P85 m/s)</div>
+              <div class="flex items-center justify-between font-mono text-slate-200">
+                <span>肩 <b class="text-slate-300">${bio.shoulderSpeedP85Ms ?? '--'}</b></span>
+                <span class="text-slate-600">→</span>
+                <span>肘 <b class="text-cyan-300">${bio.elbowSpeedP85Ms ?? '--'}</b></span>
+                <span class="text-slate-600">→</span>
+                <span>腕 <b class="text-emerald-300">${bio.wristSpeedP85Ms ?? '--'}</b></span>
+                <span class="text-slate-600">→</span>
+                <span>拍頭 <b class="text-amber-300">${bio.peakRacketSpeedMs ?? '--'}</b></span>
+              </div>
+            </div>
+
+            <!-- Forehand / Backhand & Table Depth Bars -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+              <div class="space-y-1">
+                <div class="flex justify-between text-slate-400">
+                  <span>實測正手 vs 反手揮拍</span>
+                  <span class="font-mono text-slate-200">${fhP != null ? `正 ${fhP}% / 反 ${bhP}%` : '樣本不足'}</span>
+                </div>
+                <div class="h-2 rounded-full bg-slate-800 overflow-hidden flex">
+                  <div class="bg-cyan-400 h-full" style="width:${fhP ?? 50}%"></div>
+                  <div class="bg-rose-400 h-full" style="width:${bhP ?? 50}%"></div>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="flex justify-between text-slate-400">
+                  <span>站位深度 (均距台 ${depth.avgDistM ?? '--'}m)</span>
+                  <span class="font-mono text-slate-200">近${nearP}% · 中${midP}% · 遠${farP}%</span>
+                </div>
+                <div class="h-2 rounded-full bg-slate-800 overflow-hidden flex">
+                  <div class="bg-emerald-400 h-full" style="width:${nearP}%"></div>
+                  <div class="bg-amber-400 h-full" style="width:${midP}%"></div>
+                  <div class="bg-violet-400 h-full" style="width:${farP}%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      el.biomechPlayersGrid.innerHTML =
+        renderPlayerCard('A', state.players.A, bioA, { border: 'border-cyan-500/35', title: 'text-cyan-300', pill: 'bg-cyan-500/20 text-cyan-200' }) +
+        renderPlayerCard('B', state.players.B, bioB, { border: 'border-orange-500/35', title: 'text-orange-300', pill: 'bg-orange-500/20 text-orange-200' });
+    }
+
+    // Bottom 3-Column Physics & Tactical Matrix (Spin + Contact Timing + Line Transitions)
+    const spin = tac.spinSummary || {};
+    const tim = tac.contactTiming || {};
+    const lm = tac.lineMatrix || {};
+    const tmp = tac.tempo || {};
+
+    el.biomechPhysicsGrid.innerHTML = `
+      <div class="studio-subcard rounded-xl p-3.5 space-y-2.5">
+        <h4 class="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+          <i data-lucide="orbit" class="w-3.5 h-3.5"></i>
+          <span>物理旋轉估算 (CVPRW 2025 彈跳速比)</span>
+        </h4>
+        <div class="grid grid-cols-3 gap-1.5 text-center font-mono text-xs">
+          <div class="p-2 rounded bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-rose-300 font-sans">強上旋前衝</div>
+            <div class="font-bold text-white">${spin.heavyTopspinCount ?? 0}</div>
+          </div>
+          <div class="p-2 rounded bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-amber-300 font-sans">上旋/快帶</div>
+            <div class="font-bold text-white">${spin.topspinDriveCount ?? 0}</div>
+          </div>
+          <div class="p-2 rounded bg-slate-950 border border-slate-800">
+            <div class="text-[10px] text-cyan-300 font-sans">下旋控球</div>
+            <div class="font-bold text-white">${spin.backspinPushCount ?? 0}</div>
+          </div>
+        </div>
+        <div class="text-[11px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-800">
+          <span>實測總彈跳樣本：${spin.measuredCount ?? 0} 次</span>
+          <span class="font-mono text-emerald-300">均過網弧高 ${spin.avgNetClearanceCm != null ? spin.avgNetClearanceCm + ' cm' : '--'}</span>
+        </div>
+      </div>
+
+      <div class="studio-subcard rounded-xl p-3.5 space-y-2.5">
+        <h4 class="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+          <i data-lucide="timer" class="w-3.5 h-3.5"></i>
+          <span>拍球接觸時機與節奏（上升/高點/下降期）</span>
+        </h4>
+        <div class="space-y-1.5 text-[11px]">
+          <div class="flex justify-between">
+            <span class="text-emerald-300">上升期 (搶點快攻)</span>
+            <span class="font-mono text-white">${tim.risingPct != null ? `${tim.risingPct}% (${tim.risingCount}次)` : '--'}</span>
+          </div>
+          <div class="h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-emerald-400" style="width:${tim.risingPct || 0}%"></div></div>
+          <div class="flex justify-between">
+            <span class="text-cyan-300">高點期 (標準發力)</span>
+            <span class="font-mono text-white">${tim.peakPct != null ? `${tim.peakPct}% (${tim.peakCount}次)` : '--'}</span>
+          </div>
+          <div class="h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-cyan-400" style="width:${tim.peakPct || 0}%"></div></div>
+          <div class="flex justify-between">
+            <span class="text-rose-300">下降期 (加轉/偏晚)</span>
+            <span class="font-mono text-white">${tim.fallingPct != null ? `${tim.fallingPct}% (${tim.fallingCount}次)` : '--'}</span>
+          </div>
+          <div class="h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-rose-400" style="width:${tim.fallingPct || 0}%"></div></div>
+        </div>
+        <div class="text-[11px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-800">
+          <span>回合節奏：${tmp.avgShotsPerSec != null ? tmp.avgShotsPerSec + ' 板/秒' : '--'}</span>
+          <span class="text-amber-300">搶先上手：${tmp.firstAttackRatePct != null ? tmp.firstAttackRatePct + '%' : '--'}</span>
+        </div>
+      </div>
+
+      <div class="studio-subcard rounded-xl p-3.5 space-y-2.5">
+        <h4 class="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+          <i data-lucide="shuffle" class="w-3.5 h-3.5"></i>
+          <span>線路轉移矩陣（斜線 vs 直線變線）</span>
+        </h4>
+        <div class="flex items-center justify-between text-xs font-mono">
+          <span class="text-cyan-300">斜線對角 ${lm.diagonalPct != null ? lm.diagonalPct + '%' : '--'}</span>
+          <span class="text-amber-300">直線變線 ${lm.straightPct != null ? lm.straightPct + '%' : '--'}</span>
+        </div>
+        <div class="h-2 bg-slate-800 rounded-full overflow-hidden flex">
+          <div class="bg-cyan-400 h-full" style="width:${lm.diagonalPct || 50}%"></div>
+          <div class="bg-amber-400 h-full" style="width:${lm.straightPct || 50}%"></div>
+        </div>
+        <div class="space-y-1 pt-1 text-[11px] max-h-24 overflow-y-auto">
+          ${(lm.topTransitions || []).length
+            ? lm.topTransitions.slice(0, 4).map((tr) => `<div class="flex justify-between text-slate-300"><span>${escapeHtml(tr.pattern)}</span><span class="font-mono text-cyan-300">${tr.count} 次</span></div>`).join('')
+            : '<div class="text-slate-500">尚無足夠連續落點轉移樣本</div>'}
+        </div>
+      </div>
+    `;
+    lucide.createIcons();
+  }
+
+  const CAT_TIMELINE_META = {
+    fixed_table: { color: '#10b981', bg: 'rgba(16,185,129,0.38)', short: '桌' },
+    serve_eye_level: { color: '#38bdf8', bg: 'rgba(56,189,248,0.48)', short: '發' },
+    oblique_side: { color: '#f59e0b', bg: 'rgba(245,158,11,0.48)', short: '斜' },
+    replay_slowmo: { color: '#ef4444', bg: 'rgba(239,68,68,0.52)', short: 'RP' },
+    camera_pan: { color: '#a855f7', bg: 'rgba(168,85,247,0.52)', short: '運' },
+    closeup_reaction: { color: '#94a3b8', bg: 'rgba(148,163,184,0.34)', short: '特' }
+  };
+
   function renderTimelineMarkers() {
     el.timelineMarkers.innerHTML = '';
     el.replayMarkers.innerHTML = '';
-    if (!state.duration) return;
+    const activeTrack = getActiveCategoryTrack();
+    const isCat = isCategorizedPlayback();
+    const isFixedClean = isCat && activeTrack?.key === 'fixed_table';
+    const activeDur = getActiveDuration();
+    if (!activeDur) return;
 
-    // Track 1: Live Rallies
-    state.rallies.forEach((r) => {
-      const left = (r.start / state.duration) * 100;
-      const width = Math.max(1.2, ((r.end - r.start) / state.duration) * 100);
-      const pm = PHASE_META[getEffectivePhase(r)] || PHASE_META.rally;
-      const out = getEffectiveOutcome(r);
-      const strokeTxt = r.strokes != null ? `${r.strokes}板` : '未測板數';
-      const zoneTxt = r.zone || '未測落點';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.style.left = `${left}%`;
-      btn.style.width = `${width}%`;
-      btn.style.backgroundColor = pm.bg;
-      btn.style.borderColor = pm.color;
-      btn.className = 'absolute top-1 bottom-1 rounded border text-[9px] font-mono text-white/95 hover:brightness-125 transition overflow-hidden cursor-pointer';
-      btn.title = `回合 #${r.id} (${formatTime(r.start)}) · ${r.scoreLabel || ''} · ${pm.label} · ${strokeTxt}`;
-      btn.innerHTML = `<span>${r.id}</span>${out === 'win' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-emerald-400"></span>' : out === 'loss' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-rose-500"></span>' : ''}`;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        jumpToTime(r.start);
-        el.timelineInfo.textContent = `實戰回合 #${r.id}｜${r.scoreLabel ? r.scoreLabel + ' · ' : ''}${pm.label} · ${strokeTxt} · ${zoneTxt}`;
+    // Track 1: Live Rallies (or active auxiliary category merged segments!)
+    if (isCat && activeTrack && !isFixedClean) {
+      (activeTrack.segments || []).forEach((seg) => {
+        const left = (seg.cleanStart / activeDur) * 100;
+        const width = Math.max(2.0, (Math.max(0.2, seg.duration) / activeDur) * 100);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.left = `${left}%`;
+        btn.style.width = `${width}%`;
+        btn.style.backgroundColor = `${activeTrack.color}38`;
+        btn.style.borderColor = activeTrack.color;
+        btn.className = 'absolute top-1 bottom-1 rounded border text-[9px] font-mono text-white hover:brightness-125 transition overflow-hidden cursor-pointer';
+        btn.title = `${activeTrack.label} 段 #${seg.index}｜原始 ${formatTime(seg.rawStart)}–${formatTime(seg.rawEnd)} (${seg.duration}s)`;
+        btn.innerHTML = `<span>#${seg.index}</span>`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          jumpToTime(seg.cleanStart, true);
+          el.timelineInfo.textContent = `${activeTrack.code} ${activeTrack.label} · 合併段 #${seg.index}｜原始 ${formatTime(seg.rawStart)}–${formatTime(seg.rawEnd)}`;
+        });
+        el.timelineMarkers.appendChild(btn);
       });
-      el.timelineMarkers.appendChild(btn);
-    });
+    } else {
+      state.rallies.forEach((r) => {
+        const sT = isFixedClean ? (r.cleanStart != null ? r.cleanStart : mapRawToCleanTime(r.start)) : r.start;
+        const eT = isFixedClean ? (r.cleanEnd != null ? r.cleanEnd : mapRawToCleanTime(r.end)) : r.end;
+        const left = (sT / activeDur) * 100;
+        const width = Math.max(1.2, (Math.max(0.2, eT - sT) / activeDur) * 100);
+        const pm = PHASE_META[getEffectivePhase(r)] || PHASE_META.rally;
+        const out = getEffectiveOutcome(r);
+        const strokeTxt = r.strokes != null ? `${r.strokes}板` : '未測板數';
+        const zoneTxt = r.zone || '未測落點';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.left = `${left}%`;
+        btn.style.width = `${width}%`;
+        btn.style.backgroundColor = pm.bg;
+        btn.style.borderColor = pm.color;
+        btn.className = 'absolute top-1 bottom-1 rounded border text-[9px] font-mono text-white/95 hover:brightness-125 transition overflow-hidden cursor-pointer';
+        btn.title = `回合 #${r.id} (${formatTime(r.start)}) · ${r.scoreLabel || ''} · ${pm.label} · ${strokeTxt}`;
+        btn.innerHTML = `<span>${r.id}</span>${out === 'win' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-emerald-400"></span>' : out === 'loss' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-rose-500"></span>' : ''}`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          jumpToTime(r.start);
+          el.timelineInfo.textContent = `實戰回合 #${r.id}｜${r.scoreLabel ? r.scoreLabel + ' · ' : ''}${pm.label} · ${strokeTxt} · ${zoneTxt}`;
+        });
+        el.timelineMarkers.appendChild(btn);
+      });
+    }
 
-    // Track 2: AI-Detected Slow-Mo Replays
-    state.replays.forEach((rp) => {
-      const left = (rp.start / state.duration) * 100;
-      const width = Math.max(1.4, ((rp.end - rp.start) / state.duration) * 100);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.style.left = `${left}%`;
-      btn.style.width = `${width}%`;
-      btn.className = 'replay-stripe-block absolute top-0.5 bottom-0.5 rounded-sm text-[8px] font-mono text-rose-100 hover:brightness-125 transition overflow-hidden cursor-pointer';
-      btn.title = `AI 排除重播 #${rp.id} (${formatTime(rp.start)}–${formatTime(rp.end)}) · 機率 ${Math.round(rp.replay_probability * 100)}% · ${(rp.reasons || []).join('、')}`;
-      btn.textContent = `R${rp.id}`;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        // Temporarily pause auto-skip when user explicitly clicks a replay to inspect it!
-        jumpToTime(rp.start);
-        el.timelineInfo.textContent = `AI 重播檢視 #${rp.id} (${Math.round(rp.replay_probability * 100)}%)｜${(rp.reasons || []).join(' · ')}`;
+    // Track 2: 6-Category Multi-Angle Broadcast Map (or active category summary banner)
+    if (isCat && activeTrack) {
+      el.replayMarkers.innerHTML = `<div class="w-full h-full flex items-center justify-center text-[9px] font-medium" style="color:${activeTrack.color};background:${activeTrack.color}18">正在播放分類合併檔：${activeTrack.code} ${escapeHtml(activeTrack.label)}（${activeTrack.segmentCount} 段 · 共 ${activeTrack.totalDuration}s）</div>`;
+      return;
+    }
+
+    const shots = state.shots || [];
+    if (shots.length > 0) {
+      shots.forEach((sh) => {
+        const cat = sh.cutCategory || (sh.isReplay ? 'replay_slowmo' : sh.angle === 'main_broadcast' ? 'fixed_table' : sh.angle === 'serve_eye_level' ? 'serve_eye_level' : sh.angle === 'camera_pan' ? 'camera_pan' : (sh.angle === 'oblique_side' || sh.angle === 'diagonal_replay_angle') ? 'oblique_side' : sh.angle === 'transition_wipe' ? null : 'closeup_reaction');
+        if (!cat || !CAT_TIMELINE_META[cat]) return;
+        const meta = CAT_TIMELINE_META[cat];
+        const left = (sh.start / activeDur) * 100;
+        const width = Math.max(0.8, ((sh.end - sh.start) / activeDur) * 100);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.left = `${left}%`;
+        btn.style.width = `${width}%`;
+        if (cat === 'replay_slowmo') {
+          btn.className = 'replay-stripe-block absolute top-0.5 bottom-0.5 rounded-sm text-[8px] font-mono text-rose-100 hover:brightness-125 transition overflow-hidden cursor-pointer';
+        } else {
+          btn.style.backgroundColor = meta.bg;
+          btn.style.borderLeft = `1px solid ${meta.color}`;
+          btn.className = 'absolute top-0.5 bottom-0.5 rounded-sm text-[8px] font-mono text-white/90 hover:brightness-125 transition overflow-hidden cursor-pointer';
+        }
+        const label = sh.cutCategoryLabel || sh.angle_zh || cat;
+        btn.title = `${label} (${formatTime(sh.start)}–${formatTime(sh.end)}, ${sh.duration}s)`;
+        btn.textContent = width >= 3.2 ? meta.short : '';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          jumpToTime(sh.start);
+          el.timelineInfo.textContent = `視角分類：${label} (${formatTime(sh.start)}–${formatTime(sh.end)})`;
+        });
+        el.replayMarkers.appendChild(btn);
       });
-      el.replayMarkers.appendChild(btn);
-    });
+    } else {
+      state.replays.forEach((rp) => {
+        const left = (rp.start / activeDur) * 100;
+        const width = Math.max(1.4, ((rp.end - rp.start) / activeDur) * 100);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.left = `${left}%`;
+        btn.style.width = `${width}%`;
+        btn.className = 'replay-stripe-block absolute top-0.5 bottom-0.5 rounded-sm text-[8px] font-mono text-rose-100 hover:brightness-125 transition overflow-hidden cursor-pointer';
+        btn.title = `AI 排除重播 #${rp.id} (${formatTime(rp.start)}–${formatTime(rp.end)}) · 機率 ${Math.round(rp.replay_probability * 100)}% · ${(rp.reasons || []).join('、')}`;
+        btn.textContent = `R${rp.id}`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          jumpToTime(rp.start);
+          el.timelineInfo.textContent = `AI 重播檢視 #${rp.id} (${Math.round(rp.replay_probability * 100)}%)｜${(rp.reasons || []).join(' · ')}`;
+        });
+        el.replayMarkers.appendChild(btn);
+      });
+    }
   }
 
   function renderThreePhaseChart(m) {
@@ -2211,6 +3239,12 @@
       const bouncePill = (r.bounces && r.bounces.length)
         ? `<span class="ml-1 text-[10px] font-mono text-slate-400">(<span class="text-cyan-300">${r.shortBounces || 0}短</span>/<span class="text-amber-300">${r.longBounces || 0}長</span>)</span>`
         : '';
+      const spinBadge = r.dominantSpin
+        ? `<span class="block text-[10px] text-emerald-300 mt-0.5">${escapeHtml(r.dominantSpin)}</span>`
+        : '';
+      const clipBtn = r.clipDownloadUrl
+        ? `<a href="${r.clipDownloadUrl}" download class="inline-flex items-center justify-center p-1 rounded text-emerald-400 hover:bg-emerald-500/15 transition" title="下載此單球固定球桌片段 MP4"><i data-lucide="scissors" class="w-3.5 h-3.5"></i></a>`
+        : '';
       return `
         <tr class="hover:bg-slate-800/40 transition" data-id="${r.id}">
           <td class="px-3 py-2 font-mono text-slate-400">#${r.id}</td>
@@ -2220,7 +3254,7 @@
             </button>
           </td>
           <td class="px-3 py-2 font-mono text-[11px] text-amber-300 whitespace-nowrap">${escapeHtml(r.scoreLabel || '--')}</td>
-          <td class="px-3 py-2 font-mono text-slate-200 whitespace-nowrap">${strokeSpeedHtml}</td>
+          <td class="px-3 py-2 font-mono text-slate-200 whitespace-nowrap">${strokeSpeedHtml}${spinBadge}</td>
           <td class="px-3 py-2">
             <select class="rally-phase-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
               ${effPhase === 'unmeasured' ? '<option value="unmeasured" selected>未實測 (待HD)</option>' : ''}
@@ -2249,10 +3283,13 @@
           <td class="px-3 py-2">
             <input type="text" class="rally-note-input w-40 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-500" data-id="${r.id}" value="${escapeHtml(r.note || '')}" />
           </td>
-          <td class="px-3 py-2 text-right">
-            <button type="button" class="btn-delete-rally p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer" data-id="${r.id}" title="刪除此回合">
-              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-            </button>
+          <td class="px-3 py-2 text-right whitespace-nowrap">
+            <div class="inline-flex items-center gap-1">
+              ${clipBtn}
+              <button type="button" class="btn-delete-rally p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer" data-id="${r.id}" title="刪除此回合">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
           </td>
         </tr>
       `;
@@ -2265,31 +3302,53 @@
     const oppPlayer = state.perspective === 'A' ? state.players.B : state.players.A;
     const styleText = el.selectStyle.options[el.selectStyle.selectedIndex]?.text || '';
     const bs = state.bounceSummary || { total: 0, short: 0, long: 0 };
-    const provLabel = state.dataProvenance === 'hd_25fps_ball_tracking'
-      ? `25fps 真實球體彈跳實測（著台 ${bs.total} 次：${bs.short} 短球 / ${bs.long} 長球）`
+    const pose = state.poseTracking || {};
+    const bioA = pose.playerBiomechanics?.A;
+    const bioB = pose.playerBiomechanics?.B;
+    const cb = state.coachingPlaybook;
+    const provLabel = (state.dataProvenance === 'hd_25fps_pose_racket_measured' || state.dataProvenance === 'hd_25fps_ball_tracking')
+      ? `SpinLab Pro 3.0 實測（25fps 著台 ${bs.total} 次：${bs.short} 短 / ${bs.long} 長${pose.enabled ? `；RTMO-s 骨架覆蓋 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%` : ''}）`
       : state.dataProvenance === 'prescan_camera_only'
-        ? 'YouTube 3 秒快掃（僅實測鏡頭與重播；球速/板數/短長球需執行 HD 下載實測）'
+        ? 'YouTube 3 秒快掃（僅實測鏡頭與重播；球速/短長球/骨架與戰略需執行 HD 下載實測）'
         : state.dataProvenance === 'v1_demo'
           ? '固定機位示範資料'
           : 'HD 視覺分析';
     const strokesSummary = m.avgStrokes != null ? `平均 ${m.avgStrokes.toFixed(1)} 板/回合` : '板數未實測';
     const speedSummary = m.peakSpeed != null ? `最高球速 ${m.peakSpeed} km/h` : '球速未實測';
     const lines = [
-      `# SpinLab Pro 2.1 — 桌球多視角 AI 自動分析與賽後檢討報告`,
+      `# SpinLab Pro 3.0 — AI 桌球骨架、手拍球追蹤與戰略檢討報告`,
       `- **賽事影片**：${state.videoName}${state.youtubeUrl ? ` (${state.youtubeUrl})` : ''}`,
       `- **數據來源透明度**：${provLabel}`,
       `- **對陣選手 (OCR / 賽事識別)**：${state.players.A} vs ${state.players.B}`,
       `- **統計分析視角**：**${activePlayer}**（對手：${oppPlayer}）`,
       `- **打法設定**：${styleText}`,
+      `- **純固定球桌自動切割**：${state.cleanCut ? `原片 ${state.cleanCut.rawDuration}s → 純對打連續檔 ${state.cleanCut.cleanDuration}s（共 ${state.cleanCut.segmentCount} 段，已移除 ${state.cleanCut.removedSec}s 重播與特寫）` : '未產生'}`,
       `- **AI 多機位與重播過濾**：主轉播機位覆蓋率 ${Math.round((state.mainCamCoverage || 0) * 100)}%，共識別 **${m.total}** 個實戰回合，自動過濾排除 **${m.replaysCount}** 段慢動作重播`,
       `- **綜合戰績**：${m.wins} 得分 / ${m.losses} 失分（得分率 ${m.decided ? m.winRate + '%' : '待標記'}，${strokesSummary}，${speedSummary}）`,
       ``,
       `## 三段式技術統計（${shortPlayerName(activePlayer)} 視角）`,
-      `| 技術階段 | 回合數 | 使用率 | 得分率 | 參考標準 |`,
+      `| 技術階段 | 回合數 | 使用率 | 得分率 | 國家隊參考基準 |`,
       `| :--- | :---: | :---: | :---: | :---: |`,
       `| 發球搶攻段 (1、3板) | ${m.phases.serve.count} | ${m.measuredTotal ? m.phases.serve.useRate + '%' : '--'} | ${m.phases.serve.decided ? m.phases.serve.winRate + '%' : '--'} | ≥ 65% |`,
       `| 接發球搶攻段 (2、4板) | ${m.phases.receive.count} | ${m.measuredTotal ? m.phases.receive.useRate + '%' : '--'} | ${m.phases.receive.decided ? m.phases.receive.winRate + '%' : '--'} | ≥ 50% |`,
       `| 相持段 (5板及以上) | ${m.phases.rally.count} | ${m.measuredTotal ? m.phases.rally.useRate + '%' : '--'} | ${m.phases.rally.decided ? m.phases.rally.winRate + '%' : '--'} | ≥ 50% |`,
+      ...(pose.enabled && bioA ? [
+        ``,
+        `## 雙人骨架與生物力學實測（RTMO-s ONNX + 球拍追蹤）`,
+        `- **${state.players.A}**：${bioA.dominantHandLabel}｜動能鏈 ${bioA.kineticChainScore ?? '--'}/100｜峰值拍速 ${bioA.peakRacketSpeedMs ?? '--'} m/s｜膝屈角 ${bioA.avgKneeFlexionDeg ?? '--'}°｜肘角 ${bioA.avgElbowAngleDeg ?? '--'}° (±${bioA.elbowAngleStdDeg ?? '--'})｜步法跑動 ${bioA.footworkDistanceM ?? '--'} m`,
+        ...(bioB ? [`- **${state.players.B}**：${bioB.dominantHandLabel}｜動能鏈 ${bioB.kineticChainScore ?? '--'}/100｜峰值拍速 ${bioB.peakRacketSpeedMs ?? '--'} m/s｜膝屈角 ${bioB.avgKneeFlexionDeg ?? '--'}°｜肘角 ${bioB.avgElbowAngleDeg ?? '--'}° (±${bioB.elbowAngleStdDeg ?? '--'})｜步法跑動 ${bioB.footworkDistanceM ?? '--'} m`] : [])
+      ] : []),
+      ...(cb && cb.ready && cb.matchStrategy ? [
+        ``,
+        `## AI 戰略建議與打法處方（${cb.playerProfile?.archetype || ''}）`,
+        `- **發球配球**：${cb.matchStrategy.servePlan?.recommendation || ''}`,
+        `- **接發球戰術**：${cb.matchStrategy.receivePlan?.recommendation || ''}`,
+        `- **相持變線**：${cb.matchStrategy.rallyPatterns?.recommendation || ''}`,
+        `- **關鍵分套路**：${cb.matchStrategy.clutchPlan?.recommendation || ''}`,
+        ``,
+        `### 建議多球訓練課表`,
+        ...(cb.playstyleAndDrills || []).map((d, i) => `${i + 1}. **${d.title}**（${d.volume}）— ${d.metricRef}｜要領：${d.cue}`)
+      ] : []),
       ``,
       `## 實戰關鍵回合紀錄（已自動排除重播）`,
       ...state.rallies.map((r) => {
@@ -2297,7 +3356,7 @@
         const res = effOut === 'win' ? '得分' : effOut === 'loss' ? '失分' : '未標記';
         const pm = PHASE_META[getEffectivePhase(r)] || PHASE_META.unmeasured;
         const stSpd = (r.strokes != null && r.peakSpeed != null) ? `${r.strokes}板 (${r.peakSpeed} km/h)` : '需HD實測';
-        const bInfo = (r.bounces && r.bounces.length) ? ` [${r.shortBounces || 0}短/${r.longBounces || 0}長]` : '';
+        const bInfo = (r.bounces && r.bounces.length) ? ` [${r.shortBounces || 0}短/${r.longBounces || 0}長${r.dominantSpin ? '·' + r.dominantSpin : ''}]` : '';
         return `- [${formatTime(r.start)}] 回合 #${r.id}｜${r.scoreLabel || '未讀分'}｜${pm.label}｜${stSpd}｜${r.zone || '未測落點'}${bInfo}｜${r.skill}｜**${res}** — ${r.note || ''}`;
       }),
       ...(state.replays.length ? [
@@ -2424,7 +3483,7 @@
   }
 
   function exportCSV() {
-    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '板數', '最高球速(km/h)', '三段分類', '落點', '短球次數', '長球次數', '技術', '得失分', '數據來源', '鏡頭視角', '備註'];
+    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '板數', '最高球速(km/h)', '三段分類', '落點', '短球次數', '長球次數', '技術', '得失分', '數據來源', '主要旋轉', '備註'];
     const rows = state.rallies.map((r) => [
       r.id, r.start, r.end, `"${r.scoreLabel || ''}"`,
       r.server === 'A' ? state.players.A : r.server === 'B' ? state.players.B : '',
@@ -2437,23 +3496,25 @@
       r.skill || '',
       getEffectiveOutcome(r) === 'win' ? '得分' : getEffectiveOutcome(r) === 'loss' ? '失分' : '未標記',
       `"${r.dataSource || state.dataProvenance || ''}"`,
-      `"${r.cameraAngle || '主轉播機位'}"`,
+      `"${r.dominantSpin || ''}"`,
       `"${(r.note || '').replace(/"/g, '""')}"`
     ]);
     const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    downloadFile('spinlab_pro_v21_analysis.csv', csv, 'text/csv;charset=utf-8;');
-    showToast('已下載 CSV 數據表（含 OCR 比數、短/長球實測與數據來源）', 'success');
+    downloadFile('spinlab_pro_v30_analysis.csv', csv, 'text/csv;charset=utf-8;');
+    showToast('已下載 SpinLab Pro 3.0 CSV 數據表（含短/長球、物理旋轉與數據來源）', 'success');
   }
 
   function exportMarkdown() {
-    downloadFile('spinlab_pro_v21_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
-    showToast('已下載 Markdown 賽後檢討報告', 'success');
+    downloadFile('spinlab_pro_v30_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
+    showToast('已下載 SpinLab Pro 3.0 Markdown 賽後檢討與戰略報告', 'success');
   }
 
   function switchTab(tabName) {
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tabName}`));
-    if (tabName === 'heatmap') {
+    if (tabName === 'coach' && state.charts.coachRadar) {
+      state.charts.coachRadar.resize();
+    } else if (tabName === 'heatmap') {
       renderHeatmap();
       if (state.charts.energy) state.charts.energy.resize();
       if (state.charts.strokes) state.charts.strokes.resize();
@@ -2474,6 +3535,14 @@
 
     el.btnLoadWttDemo.addEventListener('click', () => loadWttBroadcastDemo(false));
     el.btnLoadV1Demo.addEventListener('click', loadV1DemoMode);
+
+    // Multi-Angle Categorized Video Source Switcher (Player Bar + 6-Category Vault)
+    const onSwitchCatClick = (e) => {
+      const btn = e.target.closest('.btn-switch-cat');
+      if (btn && btn.dataset.cat) switchVideoSource(btn.dataset.cat);
+    };
+    if (el.categoryCutPills) el.categoryCutPills.addEventListener('click', onSwitchCatClick);
+    if (el.categoryVaultGrid) el.categoryVaultGrid.addEventListener('click', onSwitchCatClick);
 
     el.btnDownloadYtHd.addEventListener('click', () => {
       const val = el.ytUrlInput.value.trim();
@@ -2529,10 +3598,24 @@
 
     // Playback Controls
     el.btnPlayPause.addEventListener('click', () => state.isPlaying ? stopPlayback() : startPlayback());
-    el.btnStepBack.addEventListener('click', () => { stopPlayback(); jumpToTime(state.currentTime - 1 / 24); });
-    el.btnStepFwd.addEventListener('click', () => { stopPlayback(); jumpToTime(state.currentTime + 1 / 24); });
-    el.btnSkipBack.addEventListener('click', () => jumpToTime(state.currentTime - 3));
-    el.btnSkipFwd.addEventListener('click', () => jumpToTime(state.currentTime + 3));
+    el.btnStepBack.addEventListener('click', () => {
+      stopPlayback();
+      const isCat = isCategorizedPlayback();
+      jumpToTime((isCat ? (el.video.currentTime || 0) : state.currentTime) - 1 / 24, isCat);
+    });
+    el.btnStepFwd.addEventListener('click', () => {
+      stopPlayback();
+      const isCat = isCategorizedPlayback();
+      jumpToTime((isCat ? (el.video.currentTime || 0) : state.currentTime) + 1 / 24, isCat);
+    });
+    el.btnSkipBack.addEventListener('click', () => {
+      const isCat = isCategorizedPlayback();
+      jumpToTime((isCat ? (el.video.currentTime || 0) : state.currentTime) - 3, isCat);
+    });
+    el.btnSkipFwd.addEventListener('click', () => {
+      const isCat = isCategorizedPlayback();
+      jumpToTime((isCat ? (el.video.currentTime || 0) : state.currentTime) + 3, isCat);
+    });
 
     el.btnSkipReplaysToggle.addEventListener('click', () => {
       state.skipReplaysOnPlay = !state.skipReplaysOnPlay;
@@ -2556,7 +3639,8 @@
     const handleScrub = (trackEl) => (e) => {
       const rect = trackEl.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      jumpToTime(ratio * state.duration);
+      const isCat = isCategorizedPlayback();
+      jumpToTime(ratio * getActiveDuration(), isCat);
     };
     el.timelineTrack.addEventListener('click', handleScrub(el.timelineTrack));
     el.replayTrack.addEventListener('click', handleScrub(el.replayTrack));
@@ -2636,6 +3720,10 @@
         if (state.youtubeUrl) downloadAndAnalyzeYouTubeMatch(state.youtubeUrl, false);
       });
     }
+    if (el.chkEnablePose) el.chkEnablePose.addEventListener('change', () => { state.settings.enablePose = el.chkEnablePose.checked; });
+    if (el.chkAutoCut) el.chkAutoCut.addEventListener('change', () => { state.settings.autoCutFixedTable = el.chkAutoCut.checked; });
+    if (el.toggleSkeleton) el.toggleSkeleton.addEventListener('change', () => { state.settings.showSkeleton = el.toggleSkeleton.checked; renderCurrentFrame(); });
+    if (el.toggleRacket) el.toggleRacket.addEventListener('change', () => { state.settings.showRacket = el.toggleRacket.checked; renderCurrentFrame(); });
     el.selectEngine.addEventListener('change', () => { state.settings.engine = el.selectEngine.value; });
     el.selectStyle.addEventListener('change', () => { state.settings.style = el.selectStyle.value; generateReportText(computeMetrics()); });
     el.selectBallColor.addEventListener('change', () => { state.settings.ballColor = el.selectBallColor.value; });

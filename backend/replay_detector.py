@@ -88,6 +88,38 @@ def extract_frame_signature(frame: np.ndarray) -> Dict[str, Any]:
     court_floor_mask = (local_tex < 9.5) & (lower_hsv[:, :, 2] > 65) & (lower_hsv[:, :, 2] < 195) & (lower_hsv[:, :, 1] < 120)
     court_floor_ratio = float(np.mean(court_floor_mask))
 
+    # 5B. Eye-level / table-level Serve Camera cues (選手發球平視鏡頭)
+    # Table surface fills lower third as smooth dark slate/blue; crisp horizontal near-edge/net cuts across y=46..74;
+    # standing server fills upper center (y=8..54) with high foreground contrast.
+    lower_band = gray[46:74, 15:145]
+    lgx = cv2.Sobel(lower_band, cv2.CV_32F, 1, 0, ksize=3)
+    lgy = cv2.Sobel(lower_band, cv2.CV_32F, 0, 1, ksize=3)
+    lmag = np.sqrt(lgx * lgx + lgy * lgy)
+    lstrong = lmag > 30.0
+    if np.sum(lstrong) > 18:
+        langles = np.degrees(np.arctan2(np.abs(lgy[lstrong]), np.abs(lgx[lstrong]))) % 90.0
+        lower_horiz_ratio = float(np.mean(langles >= 72.0))
+    else:
+        lower_horiz_ratio = 0.0
+
+    lt_hsv = hsv[58:86, 18:142]
+    lt_tex = local_tex[28:56, 18:142]
+    lower_dark_table_mask = (
+        (lt_tex < 11.5) & (lt_hsv[:, :, 2] >= 22) & (lt_hsv[:, :, 2] <= 98) & (lt_hsv[:, :, 1] <= 130)
+    )
+    lower_dark_table_ratio = float(np.mean(lower_dark_table_mask))
+    upper_subject_std = float(np.std(gray[10:54, 36:124]))
+    upper_subject_score = float(np.clip((upper_subject_std - 16.0) / 28.0, 0.0, 1.0))
+    serve_cam_score = float(
+        np.clip(
+            0.42 * lower_horiz_ratio
+            + 0.38 * float(np.clip(lower_dark_table_ratio / 0.50, 0.0, 1.0))
+            + 0.20 * upper_subject_score,
+            0.0,
+            1.0,
+        )
+    )
+
     # Combined main-broadcast court geometry score (0..1)
     main_court_geom = float(
         np.clip(
@@ -115,32 +147,35 @@ def extract_frame_signature(frame: np.ndarray) -> Dict[str, Any]:
         "horiz_ratio": round(horiz_ratio, 3),
         "diag_ratio": round(diag_ratio, 3),
         "flank_std": round(flank_std, 1),
+        "lower_horiz_ratio": round(lower_horiz_ratio, 3),
+        "lower_dark_table_ratio": round(lower_dark_table_ratio, 3),
+        "serve_cam_score": round(serve_cam_score, 3),
         "is_wipe_graphic": is_wipe_graphic,
     }
 
 
 def compute_optical_flow_kinematics(prev_gray: np.ndarray, curr_gray: np.ndarray) -> Dict[str, float]:
-    """Compute Farneback optical flow statistics between consecutive frames for slow-mo detection."""
+    """Compute Farneback optical flow statistics for camera pan and slow-motion detection."""
     g0 = cv2.resize(prev_gray, (160, 90), interpolation=cv2.INTER_AREA)
     g1 = cv2.resize(curr_gray, (160, 90), interpolation=cv2.INTER_AREA)
 
-    # Frame duplication / near-identical frame check (very common in 0.25x/0.5x slow-mo encodings)
     mad = float(np.mean(np.abs(g1.astype(np.float32) - g0.astype(np.float32))))
-    is_near_dup = 1.0 if mad < 1.15 else 0.0
 
     flow = cv2.calcOpticalFlowFarneback(
         g0, g1, None, pyr_scale=0.5, levels=2, winsize=9, iterations=2, poly_n=5, poly_sigma=1.1, flags=0
     )
     fx, fy = flow[:, :, 0], flow[:, :, 1]
-    mag = np.sqrt(fx * fx + fy * fy)
 
-    # Global camera pan/zoom magnitude (median flow across frame; tripod main cam has ~0 global pan!)
+    # Global camera pan/zoom magnitude (median across frame is immune to foreground player motion!)
     global_pan = float(np.hypot(np.median(fx), np.median(fy)))
     # Local foreground motion (players/ball after subtracting global camera pan)
     local_mag = np.sqrt((fx - np.median(fx)) ** 2 + (fy - np.median(fy)) ** 2)
     flow_mean = float(np.mean(local_mag))
     flow_p95 = float(np.percentile(local_mag, 95))
     flow_max = float(np.percentile(local_mag, 99.5))
+
+    # True slow-mo frame duplication: entire frame is near-frozen (avoid flagging active tripod live shots!)
+    is_near_dup = 1.0 if (mad < 0.14 or (mad < 0.55 and flow_max < 0.55)) else 0.0
 
     return {
         "mad": round(mad, 3),
@@ -200,7 +235,14 @@ def analyze_camera_angles_and_shots(
             if hist_diff > 0.32 or emb_jump > 0.14:
                 cut_flags[i] = True
 
-        # Classify per-frame camera angle (calibrated against WTT broadcast geometry)
+        # Classify per-frame camera angle (calibrated against WTT broadcast geometry & optical flow)
+        fl_flow = flow_stats[i] if (flow_stats and i < len(flow_stats)) else None
+        is_active_pan = bool(
+            fl_flow is not None
+            and not cut_flags[i]
+            and fl_flow.get("global_pan", 0.0) >= 2.2
+            and fl_flow.get("is_near_dup", 0.0) < 0.5
+        )
         if sig["is_wipe_graphic"]:
             angle = "transition_wipe"
             angle_zh = "WTT 轉場動畫"
@@ -208,16 +250,28 @@ def analyze_camera_angles_and_shots(
             main_cam_sim >= 0.90 and sig["court_floor_ratio"] >= 0.72
         ):
             angle = "main_broadcast"
-            angle_zh = "主轉播機位"
-        elif sig["court_floor_ratio"] < 0.52 and main_cam_sim < 0.60:
-            angle = "closeup_break"
-            angle_zh = "球員特寫/觀眾畫面"
-        elif sig["court_floor_ratio"] >= 0.48 or main_cam_sim >= 0.60:
-            angle = "diagonal_replay_angle"
-            angle_zh = "斜角/側拍重播視角"
+            angle_zh = "固定球桌主視角"
+        elif is_active_pan:
+            angle = "camera_pan"
+            angle_zh = "動態運鏡／跟拍"
+        elif (
+            sig.get("serve_cam_score", 0.0) >= 0.48
+            and sig.get("lower_dark_table_ratio", 0.0) >= 0.25
+            and sig.get("lower_horiz_ratio", 0.0) >= 0.30
+            and sig["court_floor_ratio"] < 0.52
+        ):
+            angle = "serve_eye_level"
+            angle_zh = "選手發球平視視角"
+        elif (
+            sig["court_floor_ratio"] >= 0.45
+            or main_cam_sim >= 0.58
+            or (sig["diag_ratio"] >= 0.22 and sig["court_floor_ratio"] >= 0.30)
+        ):
+            angle = "oblique_side"
+            angle_zh = "斜面側拍視角"
         else:
             angle = "closeup_break"
-            angle_zh = "球員特寫/觀眾畫面"
+            angle_zh = "選手特寫／場邊反應"
 
         frame_labels.append(
             {
@@ -229,13 +283,25 @@ def analyze_camera_angles_and_shots(
                 "court_floor_ratio": sig["court_floor_ratio"],
                 "diag_ratio": sig["diag_ratio"],
                 "horiz_ratio": sig["horiz_ratio"],
+                "serve_cam_score": sig.get("serve_cam_score", 0.0),
                 "hud_score": round(float(huds[i]), 3),
                 "hud_present": bool(huds[i] >= 0.46),
                 "is_cut": bool(cut_flags[i]),
                 "is_wipe": bool(sig["is_wipe_graphic"]),
-                "flow": flow_stats[i] if (flow_stats and i < len(flow_stats)) else None,
+                "flow": fl_flow,
             }
         )
+
+    # 1B. Absorb leading cut-transition frame into adjacent camera_pan shot when next 2 frames are active pan
+    for i in range(n - 2):
+        if (
+            frame_labels[i]["angle"] not in ("main_broadcast", "transition_wipe", "camera_pan")
+            and frame_labels[i + 1]["angle"] == "camera_pan"
+            and frame_labels[i + 2]["angle"] == "camera_pan"
+            and frame_labels[i]["is_cut"]
+        ):
+            frame_labels[i]["angle"] = "camera_pan"
+            frame_labels[i]["angle_zh"] = "動態運鏡／跟拍"
 
     # 2. Group consecutive frames of the same angle into continuous Shot Segments
     shots: List[Dict[str, Any]] = []
@@ -247,8 +313,7 @@ def analyze_camera_angles_and_shots(
             cur = {"start_idx": i, "end_idx": i, "angle": fl["angle"], "angle_zh": fl["angle_zh"], "frames": [fl]}
         else:
             same_angle = fl["angle"] == cur["angle"]
-            # Allow brief 1-frame flicker absorption? Keep cuts crisp when angle switches
-            if same_angle and not (fl["is_cut"] and fl["angle"] != "main_broadcast"):
+            if same_angle and not (fl["is_cut"] and fl["angle"] not in ("main_broadcast", "camera_pan")):
                 cur["end_idx"] = i
                 cur["frames"].append(fl)
             else:
@@ -268,6 +333,7 @@ def analyze_camera_angles_and_shots(
         mean_main_sim = float(np.mean([f["main_cam_sim"] for f in frs]))
         mean_diag = float(np.mean([f["diag_ratio"] for f in frs]))
         mean_horiz = float(np.mean([f["horiz_ratio"] for f in frs]))
+        mean_serve = float(np.mean([f.get("serve_cam_score", 0.0) for f in frs]))
 
         # Check if adjacent to a WTT wipe graphic
         near_wipe = False
@@ -276,14 +342,16 @@ def analyze_camera_angles_and_shots(
         if s_idx + 1 < len(shots) and shots[s_idx + 1]["angle"] == "transition_wipe":
             near_wipe = True
 
-        # Optical flow slow-motion signature (when available in full-video mode)
+        # Optical flow slow-motion signature (exclude cut-boundary frames so scene cuts never corrupt pan!)
         slowmo_score = 0.0
         mean_pan = 0.0
         dup_ratio = 0.0
         mean_flow_p95 = 0.0
-        flow_list = [f["flow"] for f in frs if f.get("flow") is not None]
+        flow_list = [f["flow"] for f in frs if f.get("flow") is not None and not f.get("is_cut")]
+        if not flow_list:
+            flow_list = [f["flow"] for f in frs if f.get("flow") is not None]
         if flow_list:
-            mean_pan = float(np.mean([x["global_pan"] for x in flow_list]))
+            mean_pan = float(np.median([x["global_pan"] for x in flow_list]))
             dup_ratio = float(np.mean([x["is_near_dup"] for x in flow_list]))
             p95s = [x["flow_p95"] for x in flow_list]
             mean_flow_p95 = float(np.mean(p95s))
@@ -294,19 +362,32 @@ def analyze_camera_angles_and_shots(
             smooth_cue = 1.0 if (0.5 <= mean_flow_p95 <= 3.6 and flow_jerk < 0.75) else 0.0
             slowmo_score = round(float(np.clip(0.45 * pan_cue + 0.35 * dup_cue + 0.20 * smooth_cue, 0.0, 1.0)), 3)
 
+        shot_angle = sh["angle"]
+        shot_angle_zh = sh["angle_zh"]
+        # Promote sustained high-pan non-slowmo non-wipe shots to camera_pan cleanly
+        if (
+            shot_angle not in ("main_broadcast", "transition_wipe", "camera_pan")
+            and mean_pan >= 2.2
+            and dup_ratio < 0.25
+            and not near_wipe
+        ):
+            shot_angle = "camera_pan"
+            shot_angle_zh = "動態運鏡／跟拍"
+
         enriched_shots.append(
             {
                 "shot_id": s_idx + 1,
                 "start": t_start,
                 "end": t_end,
                 "duration": round(max(0.2, t_end - t_start), 2),
-                "angle": sh["angle"],
-                "angle_zh": sh["angle_zh"],
+                "angle": shot_angle,
+                "angle_zh": shot_angle_zh,
                 "frame_count": len(frs),
                 "hud_rate": round(hud_rate, 3),
                 "mean_hud_score": round(mean_hud, 3),
                 "main_cam_sim": round(mean_main_sim, 3),
                 "diag_vs_horiz": round(mean_diag - mean_horiz, 3),
+                "serve_cam_score": round(mean_serve, 3),
                 "near_wipe": near_wipe,
                 "slowmo_score": slowmo_score,
                 "mean_pan": round(mean_pan, 3),
@@ -331,11 +412,10 @@ def classify_segment_live_vs_replay(
     explicit_replay_frames: Optional[List[float]] = None,
     has_wipe_neighbor: bool = False,
 ) -> Dict[str, Any]:
-    """Fuse all 6 AI signals to classify a candidate action segment as LIVE RALLY vs REPLAY vs BREAK.
+    """Fuse all 6 AI signals to classify a candidate action segment as LIVE RALLY vs REPLAY vs OTHER ANGLE.
 
     Returns explainable probabilities, verdict, matched score event, and Chinese reason badges.
     """
-    # Use half-open upper bound when segment spans >0.5s so the next shot's starting frame doesn't bleed in
     upper_pad = -0.05 if (seg_end - seg_start) > 0.5 else 0.15
     frs = [f for f in frame_labels if f["t"] >= seg_start - 0.05 and f["t"] <= seg_end + upper_pad]
     if not frs:
@@ -347,37 +427,43 @@ def classify_segment_live_vs_replay(
             "replay_probability": 0.15,
             "live_probability": 0.85,
             "confidence": 0.70,
-            "camera_angle": "主轉播機位",
+            "camera_angle": "固定球桌主視角",
             "reasons": ["預設主機位判定"],
             "matched_score_event": None,
         }
 
-    n = len(frs)
     hud_rate = float(np.mean([1.0 if f["hud_present"] else 0.0 for f in frs]))
     main_cam_rate = float(np.mean([1.0 if f["angle"] == "main_broadcast" else 0.0 for f in frs]))
-    diag_cam_rate = float(np.mean([1.0 if f["angle"] == "diagonal_replay_angle" else 0.0 for f in frs]))
+    diag_cam_rate = float(
+        np.mean([1.0 if f["angle"] in ("oblique_side", "diagonal_replay_angle") else 0.0 for f in frs])
+    )
+    serve_cam_rate = float(np.mean([1.0 if f["angle"] == "serve_eye_level" else 0.0 for f in frs]))
+    pan_cam_rate = float(np.mean([1.0 if f["angle"] == "camera_pan" else 0.0 for f in frs]))
     closeup_rate = float(np.mean([1.0 if f["angle"] == "closeup_break" else 0.0 for f in frs]))
     wipe_rate = float(np.mean([1.0 if f["is_wipe"] else 0.0 for f in frs]))
 
     # Dominant camera angle label
-    if main_cam_rate >= 0.50:
-        cam_zh = "主轉播機位"
-    elif diag_cam_rate >= closeup_rate:
-        cam_zh = "斜角/側拍重播視角"
-    elif wipe_rate >= 0.4:
-        cam_zh = "WTT 轉場畫面"
-    else:
-        cam_zh = "球員特寫/觀眾畫面"
+    angle_scores = [
+        (main_cam_rate, "固定球桌主視角"),
+        (serve_cam_rate, "選手發球平視視角"),
+        (diag_cam_rate, "斜面側拍視角"),
+        (pan_cam_rate, "動態運鏡／跟拍"),
+        (closeup_rate, "選手特寫／場邊反應"),
+        (wipe_rate, "WTT 轉場畫面"),
+    ]
+    cam_zh = max(angle_scores, key=lambda x: x[0])[1]
 
-    # Optical flow kinematics across frames in segment
-    flow_list = [f["flow"] for f in frs if f.get("flow") is not None]
+    # Optical flow kinematics across frames in segment (excluding shot-cut boundary frame!)
+    flow_list = [f["flow"] for f in frs if f.get("flow") is not None and not f.get("is_cut")]
+    if not flow_list:
+        flow_list = [f["flow"] for f in frs if f.get("flow") is not None]
     slowmo_signal = 0.0
     if flow_list:
-        mean_pan = float(np.mean([x["global_pan"] for x in flow_list]))
+        mean_pan = float(np.median([x["global_pan"] for x in flow_list]))
         dup_ratio = float(np.mean([x["is_near_dup"] for x in flow_list]))
         p95s = [x["flow_p95"] for x in flow_list]
         flow_jerk = float(np.mean(np.abs(np.diff(p95s)))) if len(p95s) > 1 else 0.5
-        pan_cue = float(np.clip((mean_pan - 0.38) / 1.1, 0.0, 1.0))
+        pan_cue = float(np.clip((mean_pan - 0.38) / 1.1, 0.0, 1.0)) if dup_ratio >= 0.08 or diag_cam_rate >= 0.4 else 0.0
         dup_cue = float(np.clip((dup_ratio - 0.14) / 0.36, 0.0, 1.0))
         smooth_cue = 1.0 if (0.4 <= float(np.mean(p95s)) <= 3.5 and flow_jerk < 0.72) else 0.0
         slowmo_signal = float(np.clip(0.45 * pan_cue + 0.35 * dup_cue + 0.20 * smooth_cue, 0.0, 1.0))
@@ -387,11 +473,9 @@ def classify_segment_live_vs_replay(
     if explicit_replay_frames:
         has_explicit_replay_ocr = any(seg_start - 0.5 <= t <= seg_end + 0.5 for t in explicit_replay_frames)
 
-    # Score-Delta Causal Anchor check:
-    # Live rally ends shortly before a score change; a replay occurs AFTER a score change with no new score change!
+    # Score-Delta Causal Anchor check
     matched_event = None
     for ev in score_events:
-        # Scoreboard updates typically 0.2s to 4.5s after rally finishes (or right at rally end)
         if seg_start + 0.3 <= ev["t"] <= seg_end + 4.5:
             matched_event = ev
             break
@@ -411,21 +495,27 @@ def classify_segment_live_vs_replay(
         replay_score = 0.98
         reasons.append("OCR 偵測到 REPLAY / 慢動作字樣")
 
-    # Signal 1: Camera angle vs Main Broadcast prototype (strongest visual cue in WTT broadcasts!)
+    # Signal 1: Camera angle vs Main Broadcast prototype
     if diag_cam_rate >= 0.50:
-        replay_score += 0.54
-        reasons.append("斜角/低角重播專用機位")
+        # Oblique/diagonal angle is a strong replay clue WHEN paired with wipe/HUD-off/slow-mo/REPLAY OCR,
+        # while a normal-speed live oblique shot with HUD ON stays classified as oblique_side!
+        replay_score += 0.34
+        reasons.append("斜面／斜角視角")
     elif main_cam_rate >= 0.60:
         replay_score -= 0.18
-        reasons.append(f"主轉播對稱機位 ({int(main_cam_rate * 100)}%)")
+        reasons.append(f"固定球桌主機位 ({int(main_cam_rate * 100)}%)")
+    elif serve_cam_rate >= 0.50:
+        replay_score -= 0.12
+        reasons.append("選手發球平視視角")
+    elif pan_cam_rate >= 0.50:
+        reasons.append("動態運鏡／跟拍鏡頭")
 
     # Signal 2: Scoreboard HUD presence
     if hud_rate < 0.30:
         replay_score += 0.32
         reasons.append("計分板隱藏 (重播特徵)")
     elif hud_rate >= 0.70:
-        if diag_cam_rate >= 0.50 and matched_event is None:
-            # WTT 2026 replays often keep scoreboard frozen during diagonal slow-mo
+        if diag_cam_rate >= 0.50 and matched_event is None and (has_wipe_neighbor or has_explicit_replay_ocr or slowmo_signal >= 0.42):
             reasons.append("計分板凍結於斜角重播")
         else:
             replay_score -= 0.16
@@ -433,41 +523,53 @@ def classify_segment_live_vs_replay(
 
     # Signal 3: WTT transition wipe boundary
     if has_wipe_neighbor:
-        replay_score += 0.20
+        replay_score += 0.24
         reasons.append("WTT 轉場特效過場包夾")
 
     # Signal 4: Optical flow slow-motion kinematics
     if slowmo_signal >= 0.42:
-        replay_score += 0.28 * slowmo_signal
+        replay_score += 0.30 * slowmo_signal
         reasons.append(f"慢動作光流運動特徵 ({int(slowmo_signal * 100)}%)")
     elif flow_list and slowmo_signal < 0.22:
         replay_score -= 0.08
         reasons.append("1.0x 即時擊球光流節奏")
 
-    # Signal 5: Score-Delta Causal Verification (比數變化因果錨點)
+    # Signal 5: Score-Delta Causal Verification
     if matched_event is not None:
         replay_score -= 0.44
         p0 = matched_event["prev_points"]
         p1 = matched_event["new_points"]
         reasons.append(f"比數變動因果驗證 ({p0[0]}-{p0[1]} → {p1[0]}-{p1[1]})")
-    elif post_point_after_event and (hud_rate < 0.45 or diag_cam_rate >= 0.40):
+    elif post_point_after_event and (hud_rate < 0.45 or has_wipe_neighbor or slowmo_signal >= 0.40):
         replay_score += 0.22
         reasons.append("緊接得分後之非計分回放片段")
 
     replay_prob = round(float(np.clip(replay_score, 0.02, 0.99)), 3)
     live_prob = round(1.0 - replay_prob, 3)
 
-    # Final 3-class decision
-    if closeup_rate >= 0.60 and matched_event is None:
+    # Final classification
+    if closeup_rate >= 0.60 and matched_event is None and not has_explicit_replay_ocr:
         classification = "closeup_break"
         is_replay = False
         confidence = round(max(0.68, closeup_rate), 3)
-        if "球員特寫/間隙畫面" not in reasons:
-            reasons.insert(0, "球員特寫/場邊間隙畫面")
+        if "選手特寫／場邊反應" not in reasons:
+            reasons.insert(0, "選手特寫／場邊反應")
     elif replay_prob >= 0.52:
         classification = "replay"
         is_replay = True
         confidence = replay_prob
+    elif serve_cam_rate >= 0.55 and matched_event is None:
+        classification = "serve_eye_level"
+        is_replay = False
+        confidence = round(max(0.70, serve_cam_rate), 3)
+    elif pan_cam_rate >= 0.55 and matched_event is None:
+        classification = "camera_pan"
+        is_replay = False
+        confidence = round(max(0.70, pan_cam_rate), 3)
+    elif diag_cam_rate >= 0.55 and matched_event is None:
+        classification = "oblique_side"
+        is_replay = False
+        confidence = round(max(0.70, diag_cam_rate), 3)
     else:
         classification = "live_rally"
         is_replay = False
@@ -486,3 +588,55 @@ def classify_segment_live_vs_replay(
         "reasons": reasons[:4],
         "matched_score_event": matched_event,
     }
+
+
+def assign_shot_cut_categories(
+    shots: List[Dict[str, Any]],
+    replays: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Assign each broadcast shot to one of the 6 canonical categorized cut buckets."""
+    cat_labels = {
+        "fixed_table": "固定球桌主視角",
+        "serve_eye_level": "選手發球平視視角",
+        "oblique_side": "斜面側拍視角",
+        "replay_slowmo": "REPLAY 慢動作重播",
+        "camera_pan": "動態運鏡／跟拍鏡頭",
+        "closeup_reaction": "選手特寫／場邊反應",
+        "transition_wipe": "WTT 轉場過場（濾除）",
+    }
+
+    for sh in shots or []:
+        s_t = float(sh.get("start", 0.0))
+        e_t = float(sh.get("end", s_t))
+        dur = max(0.1, e_t - s_t)
+        ang = sh.get("angle") or "closeup_break"
+
+        # Check overlap with AI-verified replays
+        is_rep = False
+        for rp in replays or []:
+            rs = float(rp.get("start", 0.0))
+            re = float(rp.get("end", rs))
+            ov = max(0.0, min(e_t, re) - max(s_t, rs))
+            if ov / dur >= 0.35 or ov >= 0.8:
+                is_rep = True
+                break
+
+        if ang == "transition_wipe":
+            cat = "transition_wipe"
+        elif is_rep:
+            cat = "replay_slowmo"
+        elif ang == "main_broadcast":
+            cat = "fixed_table"
+        elif ang == "serve_eye_level":
+            cat = "serve_eye_level"
+        elif ang == "camera_pan":
+            cat = "camera_pan"
+        elif ang in ("oblique_side", "diagonal_replay_angle"):
+            cat = "oblique_side"
+        else:
+            cat = "closeup_reaction"
+
+        sh["cutCategory"] = cat
+        sh["cutCategoryLabel"] = cat_labels[cat]
+        sh["isReplay"] = is_rep
+    return shots

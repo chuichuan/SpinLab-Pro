@@ -33,6 +33,13 @@ from analyzer import (
 )
 from demo_generator import ensure_wtt_demo_video
 from paths import get_bundle_dir, get_data_dir, is_frozen, setup_bundled_binaries
+from pose_racket_tracker import get_model_status
+from video_cutter import (
+    SHOT_CATEGORY_META,
+    build_categorized_zip_bundle,
+    export_single_rally_clip,
+    get_category_mp4_path,
+)
 from wtt_catalog import get_curated_matches, search_wtt_youtube
 
 setup_bundled_binaries()
@@ -43,13 +50,15 @@ CACHE_DIR = get_data_dir()
 VIDEOS_DIR = CACHE_DIR / "videos"
 UPLOADS_DIR = CACHE_DIR / "uploads"
 ANALYSES_DIR = CACHE_DIR / "analyses"
+CUTS_DIR = CACHE_DIR / "cuts"
+CLIPS_DIR = CACHE_DIR / "clips"
 
-for d in (VIDEOS_DIR, UPLOADS_DIR, ANALYSES_DIR):
+for d in (VIDEOS_DIR, UPLOADS_DIR, ANALYSES_DIR, CUTS_DIR, CLIPS_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
-WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v21.mp4"
+WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
 
-app = FastAPI(title="SpinLab Pro 2.1 — AI 桌球多視角與 25fps 球體彈跳分析系統", version="2.1.0")
+app = FastAPI(title="SpinLab Pro 3.0 — AI 桌球骨架、手拍球追蹤與戰略教練系統", version="3.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -59,6 +68,22 @@ app.add_middleware(
 )
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+# Registry mapping cut_id -> {"sourcePath": ..., "rallies": ..., "cleanCut": ...}
+CUT_REGISTRY: Dict[str, Dict[str, Any]] = {}
+CUT_LOCK = threading.Lock()
+
+
+def _register_cut_metadata(result: Dict[str, Any], source_path: str) -> None:
+    cc = result.get("cleanCut")
+    if not cc or not cc.get("cutId"):
+        return
+    with CUT_LOCK:
+        CUT_REGISTRY[cc["cutId"]] = {
+            "sourcePath": str(source_path),
+            "rallies": {int(r["id"]): {"start": float(r["start"]), "end": float(r["end"])} for r in (result.get("rallies") or [])},
+            "cleanCut": cc,
+        }
 
 # In-memory job tracker & live-scan sessions
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -170,6 +195,8 @@ class YouTubeDownloadAnalyzeRequest(BaseModel):
     tableRoi: Optional[Dict[str, float]] = None
     tableOrientation: str = "auto"
     enableHighFpsTracking: bool = True
+    enablePoseTracking: bool = True
+    autoCutFixedTable: bool = True
 
 
 class AnalyzeVideoRequest(BaseModel):
@@ -184,6 +211,8 @@ class AnalyzeVideoRequest(BaseModel):
     maxDuration: float = 240.0
     enableOcr: bool = True
     enableHighFpsTracking: bool = True
+    enablePoseTracking: bool = True
+    autoCutFixedTable: bool = True
     playerAHint: Optional[str] = None
     playerBHint: Optional[str] = None
 
@@ -209,24 +238,28 @@ class LiveScanFrameRequest(BaseModel):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro v2 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 3.0 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
 @app.get("/api/health")
 def health_check():
+    ms = get_model_status()
     return {
         "status": "ok",
-        "version": "2.1.0",
+        "version": "3.0.0",
         "desktopFrozen": is_frozen(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
+        "poseModelReady": ms["poseModelReady"],
+        "handModelReady": ms["handModelReady"],
         "dataDir": str(CACHE_DIR),
         "engines": [
             "RapidOCR Broadcast Scoreboard Reader",
             "6-Signal Multi-Angle AI Replay Detector",
-            "Farneback Optical Flow Slow-Motion Analyzer",
-            "Pass 2 25fps 3-Frame Diff Ball & True Bounce Tracker (Short/Long)",
-            "YouTube WTT HD Downloader & Honest Storyboard Pre-Scanner",
+            "FFmpeg Auto Fixed-Table Continuous Cutter",
+            "Pass 2A 25fps Ball + Short/Long Bounce + CVPRW-2025 Spin Physics",
+            "Pass 2B RTMO-s ONNX 17-Keypoint Skeleton + RTMDet-Nano-Hand + Racket Blade",
+            "AI Strategic & Playstyle Coaching Playbook Engine",
         ],
     }
 
@@ -257,7 +290,7 @@ def api_youtube_prescan(req: YouTubeRequest):
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址（例如 https://www.youtube.com/watch?v=...）")
 
-    cache_file = ANALYSES_DIR / f"yt_prescan_v21_{vid}.json"
+    cache_file = ANALYSES_DIR / f"yt_prescan_v30_{vid}.json"
     if cache_file.exists() and not req.force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         return {"cached": True, "result": cached}
@@ -281,20 +314,21 @@ def api_youtube_prescan(req: YouTubeRequest):
 
 @app.post("/api/youtube/download-analyze")
 def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
-    """Full Windows Desktop workflow: Download YouTube HD MP4 via yt_dlp + run Pass 1 OCR/Replay + Pass 2 25fps Ball Bounce Tracking."""
+    """Full Windows Desktop workflow: Download YouTube HD MP4 + OCR/Replay + 25fps Ball/Spin + RTMO-s Skeleton/Racket + Fixed-Table Auto-Cut + AI Coach."""
     vid = extract_youtube_id(req.url)
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址")
 
-    cache_file = ANALYSES_DIR / f"yt_hd_v21_{vid}.json"
+    cache_file = ANALYSES_DIR / f"yt_hd_v30_{vid}.json"
     video_file = VIDEOS_DIR / f"yt_{vid}.mp4"
     if cache_file.exists() and video_file.exists() and not req.force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         cached["streamUrl"] = f"/api/videos/yt/{vid}/stream"
         cached["downloadedMp4"] = True
+        _register_cut_metadata(cached, str(video_file))
         return {"cached": True, "result": cached}
 
-    jid = _create_job("正在下載 YouTube 高畫質影片並啟動滿血計分板 OCR + 25fps 球體彈跳追蹤...")
+    jid = _create_job("正在下載 YouTube 高畫質影片並啟動滿血計分板 OCR + 25fps 球體彈跳 + RTMO-s 骨架/球拍 + 自動切割固定球桌...")
 
     def worker():
         try:
@@ -314,9 +348,13 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
                 max_duration=req.maxDuration,
                 enable_scoreboard_ocr=True,
                 enable_high_fps_tracking=req.enableHighFpsTracking,
+                enable_pose_tracking=req.enablePoseTracking,
+                auto_cut_fixed_table=req.autoCutFixedTable,
+                cuts_dir=str(CUTS_DIR),
+                cut_id=f"yt_{vid}_v30",
                 hint_player_a=meta["player_a"],
                 hint_player_b=meta["player_b"],
-                progress_cb=lambda p, m: _update_job(jid, 35 + int(p * 0.65), m),
+                progress_cb=lambda p, m: _update_job(jid, 30 + int(p * 0.70), m),
             )
             res["youtube"] = {
                 "id": vid,
@@ -330,6 +368,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             res["videoName"] = meta["title"]
             res["streamUrl"] = f"/api/videos/yt/{vid}/stream"
             res["downloadedMp4"] = True
+            _register_cut_metadata(res, meta["video_path"])
             cache_file.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
             _finish_job(jid, res)
         except Exception as dl_err:
@@ -360,15 +399,17 @@ def stream_youtube_downloaded(video_id: str, request: Request):
 
 @app.post("/api/demo/wtt-broadcast")
 def api_demo_wtt_broadcast(force: bool = False):
-    """Run (or return cached) full 2-Pass HD RapidOCR + Replay AI + 25fps Bounce Tracking on the 720p WTT Demo."""
+    """Run (or return cached) full SpinLab Pro 3.0 AI pipeline on the 720p WTT 6-Angle Demo."""
     ensure_wtt_demo_video(str(WTT_DEMO_MP4))
-    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v21.json"
-    if cache_file.exists() and not force:
+    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v31.json"
+    cut_file = CUTS_DIR / "demo_wtt_v31.mp4"
+    if cache_file.exists() and cut_file.exists() and not force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         cached["streamUrl"] = "/api/videos/demo-wtt/stream"
+        _register_cut_metadata(cached, str(WTT_DEMO_MP4))
         return {"cached": True, "videoId": "demo-wtt", "streamUrl": "/api/videos/demo-wtt/stream", "result": cached}
 
-    jid = _create_job("正在對 720p WTT 多視角示範執行 RapidOCR 計分板辨識、重播過濾與 25fps 球體彈跳追蹤...")
+    jid = _create_job("正在對 720p WTT 示範執行 OCR 計分、25fps 彈跳旋轉、RTMO-s 雙人骨架/球拍、6 大視角分類切割合併與 AI 教練診斷...")
 
     def worker():
         try:
@@ -379,12 +420,17 @@ def api_demo_wtt_broadcast(force: bool = False):
                 sample_fps=4.0,
                 enable_scoreboard_ocr=True,
                 enable_high_fps_tracking=True,
+                enable_pose_tracking=True,
+                auto_cut_fixed_table=True,
+                cuts_dir=str(CUTS_DIR),
+                cut_id="demo_wtt_v31",
                 hint_player_a="WANG CHUQIN (王楚欽)",
                 hint_player_b="LIN YUN-JU (林昀儒)",
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
             res["streamUrl"] = "/api/videos/demo-wtt/stream"
-            res["videoName"] = "WTT 新加坡大滿貫示範 (720p 多視角＋25fps 短/長球實測)"
+            res["videoName"] = "WTT 新加坡大滿貫示範 (720p 骨架/球拍/短長球實測＋6大視角分類切割)"
+            _register_cut_metadata(res, str(WTT_DEMO_MP4))
             cache_file.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
             _finish_job(jid, res)
         except Exception as exc:
@@ -398,6 +444,115 @@ def api_demo_wtt_broadcast(force: bool = False):
 def stream_demo_wtt(request: Request):
     ensure_wtt_demo_video(str(WTT_DEMO_MP4))
     return _stream_file_range(WTT_DEMO_MP4, request)
+
+
+# ==========================================
+# Multi-Angle Categorized Cut, Bundle ZIP & Per-Rally Clip Endpoints
+# ==========================================
+def _safe_cut_id(cut_id: str) -> str:
+    clean = "".join(ch for ch in cut_id if ch.isalnum() or ch in ("_", "-"))
+    if not clean:
+        raise HTTPException(status_code=400, detail="無效的剪輯 ID")
+    return clean
+
+
+@app.get("/api/cuts/{cut_id}/stream")
+def stream_fixed_table_cut(cut_id: str, request: Request):
+    cid = _safe_cut_id(cut_id)
+    return _stream_file_range(CUTS_DIR / f"{cid}.mp4", request)
+
+
+@app.get("/api/cuts/{cut_id}/download")
+def download_fixed_table_cut(cut_id: str):
+    cid = _safe_cut_id(cut_id)
+    path = CUTS_DIR / f"{cid}.mp4"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="找不到純固定球桌連續檔案")
+    return FileResponse(
+        str(path),
+        media_type="video/mp4",
+        filename=f"SpinLabPro3_{cid}_01_fixed_table.mp4",
+    )
+
+
+@app.get("/api/cuts/{cut_id}/category/{cat_key}/stream")
+def stream_categorized_cut(cut_id: str, cat_key: str, request: Request):
+    cid = _safe_cut_id(cut_id)
+    path = get_category_mp4_path(CUTS_DIR, cid, cat_key)
+    if not path or not path.exists():
+        raise HTTPException(status_code=404, detail=f"找不到分類視角檔案 ({cat_key})")
+    return _stream_file_range(path, request)
+
+
+@app.get("/api/cuts/{cut_id}/category/{cat_key}/download")
+def download_categorized_cut(cut_id: str, cat_key: str):
+    cid = _safe_cut_id(cut_id)
+    path = get_category_mp4_path(CUTS_DIR, cid, cat_key)
+    if not path or not path.exists():
+        raise HTTPException(status_code=404, detail=f"找不到分類視角檔案 ({cat_key})")
+    meta = SHOT_CATEGORY_META[cat_key]
+    return FileResponse(
+        str(path),
+        media_type="video/mp4",
+        filename=f"SpinLabPro3_{cid}_{meta['code']}_{cat_key}.mp4",
+    )
+
+
+@app.get("/api/cuts/{cut_id}/bundle.zip")
+def download_categorized_zip_bundle(cut_id: str):
+    cid = _safe_cut_id(cut_id)
+    with CUT_LOCK:
+        reg = CUT_REGISTRY.get(cid)
+    if not reg and cid == "demo_wtt_v31" and WTT_DEMO_MP4.exists():
+        cf = ANALYSES_DIR / "wtt_demo_broadcast_ai_v31.json"
+        if cf.exists():
+            _register_cut_metadata(json.loads(cf.read_text(encoding="utf-8")), str(WTT_DEMO_MP4))
+            with CUT_LOCK:
+                reg = CUT_REGISTRY.get(cid)
+    clean_cut_meta = reg.get("cleanCut") if reg else None
+    zip_path = build_categorized_zip_bundle(CUTS_DIR, cid, clean_cut_meta)
+    if not zip_path.exists() or zip_path.stat().st_size < 100:
+        raise HTTPException(status_code=404, detail="找不到可供打包的分類切割檔案")
+    return FileResponse(
+        str(zip_path),
+        media_type="application/zip",
+        filename=f"SpinLabPro3_{cid}_MultiAngle_Bundle.zip",
+    )
+
+
+@app.get("/api/cuts/{cut_id}/rally/{rally_id}/download")
+def download_single_rally_clip(cut_id: str, rally_id: int):
+    cid = _safe_cut_id(cut_id)
+    with CUT_LOCK:
+        meta = CUT_REGISTRY.get(cid)
+    if not meta:
+        # Try recovering from saved demo or analysis JSON
+        if cid in ("demo_wtt_v31", "demo_wtt_v30") and WTT_DEMO_MP4.exists():
+            cf = ANALYSES_DIR / "wtt_demo_broadcast_ai_v31.json"
+            if cf.exists():
+                _register_cut_metadata(json.loads(cf.read_text(encoding="utf-8")), str(WTT_DEMO_MP4))
+                with CUT_LOCK:
+                    meta = CUT_REGISTRY.get(cid)
+    if not meta:
+        raise HTTPException(status_code=404, detail="找不到此分析的原始影片對應資料，請重新執行分析")
+
+    r_info = meta["rallies"].get(int(rally_id))
+    if not r_info:
+        raise HTTPException(status_code=404, detail=f"找不到回合 #{rally_id}")
+
+    clip_path = CLIPS_DIR / f"{cid}_rally_{int(rally_id):02d}.mp4"
+    if not clip_path.exists():
+        export_single_rally_clip(
+            source_video_path=meta["sourcePath"],
+            start_sec=max(0.0, r_info["start"] - 0.55),
+            end_sec=r_info["end"] + 0.40,
+            output_path=str(clip_path),
+        )
+    return FileResponse(
+        str(clip_path),
+        media_type="video/mp4",
+        filename=f"SpinLabPro3_{cid}_Rally_{int(rally_id):02d}.mp4",
+    )
 
 
 @app.post("/api/upload")
@@ -436,7 +591,7 @@ def stream_uploaded_video(video_id: str, request: Request):
 @app.post("/api/analyze/video")
 def api_analyze_video(req: AnalyzeVideoRequest):
     path = _resolve_video_path(req.videoId)
-    jid = _create_job("啟動後端 Python AI 引擎（Pass 1 OCR+重播過濾 → Pass 2 25fps 球體彈跳追蹤）...")
+    jid = _create_job("啟動 SpinLab Pro 3.0 引擎（OCR+重播過濾 → 25fps 彈跳旋轉 → RTMO-s 骨架/球拍 → 自動切割固定球桌 → AI 教練）...")
 
     def worker():
         try:
@@ -454,8 +609,13 @@ def api_analyze_video(req: AnalyzeVideoRequest):
                 hint_player_b=req.playerBHint,
                 enable_scoreboard_ocr=req.enableOcr,
                 enable_high_fps_tracking=req.enableHighFpsTracking,
+                enable_pose_tracking=req.enablePoseTracking,
+                auto_cut_fixed_table=req.autoCutFixedTable,
+                cuts_dir=str(CUTS_DIR),
+                cut_id=f"up_{req.videoId}_v30",
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
+            _register_cut_metadata(res, str(path))
             _finish_job(jid, res)
         except Exception as exc:
             _fail_job(jid, str(exc))

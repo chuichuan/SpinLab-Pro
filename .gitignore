@@ -4,13 +4,15 @@ __pycache__/
 *.dll
 cache/
 bin/
+models/
 dist/
-build/SpinLabPro2*/
-SpinLabPro2_Data/
+build/SpinLabPro*/
+SpinLabPro*_Data/
 .venv/
 venv/
 *.mp4
 *.mov
 *.webm
+*.log
 .DS_Store
 Thumbs.db

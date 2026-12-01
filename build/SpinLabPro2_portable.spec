@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for SpinLab Pro 2.0 — Windows x64 Portable Folder Edition (Fast Startup)."""
+"""PyInstaller spec for SpinLab Pro 3.0 — Windows x64 Portable Folder Edition (Fast Startup)."""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -19,6 +19,9 @@ hiddenimports = [
     "replay_detector",
     "wtt_catalog",
     "demo_generator",
+    "video_cutter",
+    "pose_racket_tracker",
+    "coaching_engine",
     "paths",
     "uvicorn.logging",
     "uvicorn.loops",
@@ -45,6 +48,13 @@ for exe_name in ("ffmpeg.exe", "ffprobe.exe"):
     p = bin_dir / exe_name
     if p.exists():
         binaries.append((str(p), "bin"))
+
+# Bundle offline ONNX Pose (RTMO-s) & Hand (RTMDet-Nano-Hand) weights into models/
+models_dir = ROOT / "models"
+for model_name in ("rtmo-s.onnx", "rtmdet-nano-hand.onnx"):
+    mp = models_dir / model_name
+    if mp.exists():
+        datas.append((str(mp), "models"))
 
 for pkg in ("rapidocr_onnxruntime", "onnxruntime", "yt_dlp", "webview"):
     d, b, h = collect_all(pkg)
@@ -79,7 +89,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="SpinLabPro2",
+    name="SpinLabPro3",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -95,5 +105,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="SpinLabPro2",
+    name="SpinLabPro3",
 )

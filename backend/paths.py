@@ -1,4 +1,4 @@
-"""Frozen-aware (PyInstaller) resource and data directory path utilities for SpinLab Pro 2.0."""
+"""Frozen-aware (PyInstaller) resource and data directory path utilities for SpinLab Pro 3.0."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def get_data_dir() -> Path:
     if is_frozen():
         exe_dir = Path(sys.executable).resolve().parent
         # Prefer portable data folder next to EXE if directory is writable (not Program Files)
-        portable = exe_dir / "SpinLabPro2_Data"
+        portable = exe_dir / "SpinLabPro3_Data"
         try:
             portable.mkdir(parents=True, exist_ok=True)
             probe = portable / ".write_test"
@@ -32,12 +32,32 @@ def get_data_dir() -> Path:
             return portable
         except OSError:
             local_app = os.environ.get("LOCALAPPDATA") or str(Path.home())
-            fallback = Path(local_app) / "SpinLabPro2"
+            fallback = Path(local_app) / "SpinLabPro3"
             fallback.mkdir(parents=True, exist_ok=True)
             return fallback
     data = get_bundle_dir() / "cache"
     data.mkdir(parents=True, exist_ok=True)
     return data
+
+
+def get_models_dir() -> Path:
+    """Return writable ONNX models cache directory."""
+    d = get_data_dir() / "models"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def resolve_model_path(filename: str) -> Path:
+    """Return bundled read-only model path if packaged in EXE/repo, else writable cache path."""
+    bundled_candidates = [
+        get_bundle_dir() / "models" / filename,
+    ]
+    if is_frozen():
+        bundled_candidates.insert(0, Path(sys.executable).resolve().parent / "models" / filename)
+    for cand in bundled_candidates:
+        if cand.exists() and cand.stat().st_size > 100_000:
+            return cand
+    return get_models_dir() / filename
 
 
 def setup_bundled_binaries() -> None:

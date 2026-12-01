@@ -1,4 +1,4 @@
-name: Build Windows EXE (SpinLab Pro 2.1)
+name: Build Windows EXE (SpinLab Pro 3.0)
 
 on:
   push:
@@ -42,6 +42,57 @@ jobs:
           Copy-Item $fp.FullName "bin\ffprobe.exe" -Force
           Get-ChildItem "bin"
 
+      - name: Download bundled ONNX Pose & Hand Models (RTMO-s + RTMDet-Nano-Hand)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "models" | Out-Null
+          $models = @(
+            @{
+              Name = "rtmo-s.onnx"
+              MinBytes = 30000000
+              Urls = @(
+                "https://huggingface.co/Tau-J/RTMPose/resolve/main/rtmo/onnx_sdk/rtmo-s_8xb32-600e_body7-640x640-dac2bf74_20231211.zip",
+                "https://download.openmmlab.com/mmpose/v1/projects/rtmo/onnx_sdk/rtmo-s_8xb32-600e_body7-640x640-dac2bf74_20231211.zip"
+              )
+            },
+            @{
+              Name = "rtmdet-nano-hand.onnx"
+              MinBytes = 3000000
+              Urls = @(
+                "https://huggingface.co/Tau-J/RTMPose/resolve/main/rtmposev1/onnx_sdk/rtmdet_nano_8xb32-300e_hand-267f9c8f.zip",
+                "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmdet_nano_8xb32-300e_hand-267f9c8f.zip"
+              )
+            }
+          )
+          foreach ($m in $models) {
+            $dest = Join-Path "models" $m.Name
+            $downloaded = $false
+            foreach ($u in $m.Urls) {
+              try {
+                Write-Host "Downloading $($m.Name) from $u ..."
+                $zipPath = Join-Path $env:RUNNER_TEMP "$($m.Name).zip"
+                $extractDir = Join-Path $env:RUNNER_TEMP "extract_$($m.Name)"
+                if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+                Invoke-WebRequest -Uri $u -OutFile $zipPath -MaximumRedirection 10
+                Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+                $onnxFile = Get-ChildItem -Path $extractDir -Recurse -Filter "*.onnx" | Select-Object -First 1
+                if ($null -eq $onnxFile) { throw "No .onnx file found inside $u" }
+                Copy-Item $onnxFile.FullName $dest -Force
+                $size = (Get-Item $dest).Length
+                if ($size -lt $m.MinBytes) { throw "Downloaded $($m.Name) too small ($size bytes)" }
+                Write-Host "Verified $($m.Name): $([math]::Round($size / 1MB, 2)) MB"
+                $downloaded = $true
+                break
+              } catch {
+                Write-Warning "Failed from $u : $_"
+              }
+            }
+            if (-not $downloaded) {
+              throw "Failed to download required ONNX model: $($m.Name)"
+            }
+          }
+          Get-ChildItem "models"
+
       - name: Build Portable Windows EXE (Fast Startup Folder)
         run: pyinstaller --noconfirm --clean build/SpinLabPro2_portable.spec
 
@@ -50,7 +101,7 @@ jobs:
         run: |
           $logFile = "$PWD\selftest_portable.log"
           $env:SPINLAB_SELFTEST_LOG = $logFile
-          $proc = Start-Process -FilePath "$PWD\dist\SpinLabPro2\SpinLabPro2.exe" -ArgumentList "--self-test" -Wait -PassThru
+          $proc = Start-Process -FilePath "$PWD\dist\SpinLabPro3\SpinLabPro3.exe" -ArgumentList "--self-test" -Wait -PassThru
           if (Test-Path $logFile) { Get-Content $logFile }
           if ($proc.ExitCode -ne 0) {
             throw "Portable EXE self-test failed with exit code $($proc.ExitCode)"
@@ -59,7 +110,7 @@ jobs:
       - name: Package Portable ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist\SpinLabPro2\*" -DestinationPath "dist\SpinLabPro2-v2.1.0-Windows-x64-Portable.zip" -Force
+          Compress-Archive -Path "dist\SpinLabPro3\*" -DestinationPath "dist\SpinLabPro3-v3.0.0-Windows-x64-Portable.zip" -Force
 
       - name: Build Single-File Standalone Windows EXE
         run: pyinstaller --noconfirm --clean build/SpinLabPro2_single.spec
@@ -69,41 +120,41 @@ jobs:
         run: |
           $logFile = "$PWD\selftest_single.log"
           $env:SPINLAB_SELFTEST_LOG = $logFile
-          $proc = Start-Process -FilePath "$PWD\dist\SpinLabPro2-Single.exe" -ArgumentList "--self-test" -Wait -PassThru
+          $proc = Start-Process -FilePath "$PWD\dist\SpinLabPro3-Single.exe" -ArgumentList "--self-test" -Wait -PassThru
           if (Test-Path $logFile) { Get-Content $logFile }
           if ($proc.ExitCode -ne 0) {
             throw "Single-file EXE self-test failed with exit code $($proc.ExitCode)"
           }
-          Rename-Item -Path "dist\SpinLabPro2-Single.exe" -NewName "SpinLabPro2-v2.1.0-Windows-x64-Single.exe"
+          Rename-Item -Path "dist\SpinLabPro3-Single.exe" -NewName "SpinLabPro3-v3.0.0-Windows-x64-Single.exe"
 
       - name: Upload GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SpinLabPro2-v2.1.0-Windows-x64
+          name: SpinLabPro3-v3.0.0-Windows-x64
           path: |
-            dist/SpinLabPro2-v2.1.0-Windows-x64-Portable.zip
-            dist/SpinLabPro2-v2.1.0-Windows-x64-Single.exe
+            dist/SpinLabPro3-v3.0.0-Windows-x64-Portable.zip
+            dist/SpinLabPro3-v3.0.0-Windows-x64-Single.exe
           retention-days: 90
 
-      - name: Publish GitHub Release v2.1.0 with Windows EXE Downloads
+      - name: Publish GitHub Release v3.0.0 with Windows EXE Downloads
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v2.1.0"
+          $tag = "v3.0.0"
           $ErrorActionPreference = "Continue"
           gh release view $tag *> $null
           $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = "Stop"
           if ($exists) {
             gh release upload $tag `
-              "dist\SpinLabPro2-v2.1.0-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro2-v2.1.0-Windows-x64-Single.exe" `
+              "dist\SpinLabPro3-v3.0.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro3-v3.0.0-Windows-x64-Single.exe" `
               --clobber
           } else {
             gh release create $tag `
-              "dist\SpinLabPro2-v2.1.0-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro2-v2.1.0-Windows-x64-Single.exe" `
-              --title "SpinLab Pro 2.1 (Windows x64 完整版 EXE — 25fps 球體彈跳短/長球實測)" `
+              "dist\SpinLabPro3-v3.0.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro3-v3.0.0-Windows-x64-Single.exe" `
+              --title "SpinLab Pro 3.0 (Windows x64 滿血離線 AI 版 — 固定球桌切割・骨架手拍球追蹤・AI 戰略教練)" `
               --notes-file "build\RELEASE_NOTES.md"
           }

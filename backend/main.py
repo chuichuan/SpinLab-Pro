@@ -234,6 +234,23 @@ class LiveScanFrameRequest(BaseModel):
 # ==========================================
 # Routes
 # ==========================================
+UI_READY_EVENT = threading.Event()
+UI_READY_INFO: Dict[str, Any] = {}
+
+
+@app.post("/api/ui-ready")
+async def notify_ui_ready(request: Request):
+    """Receives live render confirmation from frontend DOM so desktop launcher detects WebView2 black screens."""
+    try:
+        payload = await request.json()
+        if isinstance(payload, dict):
+            UI_READY_INFO.update(payload)
+    except Exception:
+        pass
+    UI_READY_EVENT.set()
+    return {"ok": True}
+
+
 @app.get("/", response_class=HTMLResponse)
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
@@ -247,8 +264,9 @@ def health_check():
     ms = get_model_status()
     return {
         "status": "ok",
-        "version": "3.0.0",
+        "version": "3.0.1",
         "desktopFrozen": is_frozen(),
+        "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
         "poseModelReady": ms["poseModelReady"],
         "handModelReady": ms["handModelReady"],
@@ -256,7 +274,7 @@ def health_check():
         "engines": [
             "RapidOCR Broadcast Scoreboard Reader",
             "6-Signal Multi-Angle AI Replay Detector",
-            "FFmpeg Auto Fixed-Table Continuous Cutter",
+            "FFmpeg 6-Angle Categorized Video Cutter",
             "Pass 2A 25fps Ball + Short/Long Bounce + CVPRW-2025 Spin Physics",
             "Pass 2B RTMO-s ONNX 17-Keypoint Skeleton + RTMDet-Nano-Hand + Racket Blade",
             "AI Strategic & Playstyle Coaching Playbook Engine",

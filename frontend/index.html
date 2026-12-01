@@ -5,22 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SpinLab Pro 3.0 — AI 桌球骨架、手拍球追蹤與戰略教練系統</title>
   <meta name="description" content="支援自動切割固定球桌連續檔案、RTMO-s 雙人骨架/手部/球拍/球體四合一追蹤、25fps 著台彈跳與旋轉物理估算、國乒三段基準與 AI 戰略打法教練室。" />
-  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="/static/vendor/tailwindcss.min.js"></script>
+  <script src="/static/vendor/chart.umd.min.js"></script>
+  <script src="/static/vendor/lucide.min.js"></script>
   <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', 'system-ui', 'sans-serif'],
-            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+    if (window.tailwind) {
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', 'system-ui', 'sans-serif'],
+              mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+            }
           }
         }
-      }
-    };
+      };
+    }
   </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -939,5 +940,40 @@
   <video id="capture-hidden-video" class="hidden" playsinline muted></video>
 
   <script src="/static/app.js"></script>
+  <script>
+    (function () {
+      function pingReady() {
+        try {
+          fetch('/api/ui-ready', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: document.title,
+              width: window.innerWidth,
+              height: window.innerHeight,
+              tailwindReady: !!window.tailwind,
+              chartReady: !!window.Chart,
+              lucideReady: !!window.lucide
+            })
+          }).catch(function () {});
+        } catch (_) {}
+      }
+      if (document.readyState === 'complete' || document.readyState === 'interactive') {
+        requestAnimationFrame(pingReady);
+      } else {
+        window.addEventListener('DOMContentLoaded', function () { requestAnimationFrame(pingReady); });
+      }
+      window.addEventListener('error', function (e) {
+        var box = document.getElementById('spinlab-fatal-banner');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'spinlab-fatal-banner';
+          box.style.cssText = 'position:fixed;bottom:12px;left:12px;z-index:99999;max-width:520px;background:#7f1d1d;color:#fff;padding:10px 14px;border-radius:10px;font:12px/1.5 sans-serif;border:1px solid #f87171;';
+          document.body.appendChild(box);
+        }
+        box.textContent = '前端錯誤提示：' + (e.message || '未知錯誤');
+      });
+    })();
+  </script>
 </body>
 </html>

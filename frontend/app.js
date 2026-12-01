@@ -458,9 +458,19 @@
     }
   };
 
+  function ensureYouTubeIframeApi() {
+    if (state.ytApiReady || state.ytScriptRequested) return;
+    state.ytScriptRequested = true;
+    const tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    tag.async = true;
+    document.head.appendChild(tag);
+  }
+
   function mountYouTubePlayer(videoId) {
     if (!state.ytApiReady || !window.YT || !window.YT.Player) {
       state.ytPendingVideoId = videoId;
+      ensureYouTubeIframeApi();
       return;
     }
     if (state.ytPlayer && typeof state.ytPlayer.loadVideoById === 'function') {
@@ -912,25 +922,28 @@
     state.currentTime = 0;
     state.perspective = 'A';
     switchStageVisibility('wtt-demo');
-    setModeBadge('WTT 3.0 骨架＋球拍＋純球桌切割示範', 'cyan');
+    setModeBadge('WTT 3.0 骨架＋球拍＋6視角切割示範', 'cyan');
     el.filenameLabel.textContent = 'WTT 新加坡大滿貫示範：王楚欽 vs 林昀儒 (720p 多機位)';
-
-    el.video.setAttribute('data-active-src', '/api/videos/demo-wtt/stream');
-    el.video.src = '/api/videos/demo-wtt/stream';
-    el.video.load();
 
     state.isAnalyzing = true;
     state.cancelAnalysis = false;
     el.btnAnalyze.disabled = true;
-    setProgressUI(true, 15, '正在載入 720p WTT 多視角示範與 v3.0 骨架/球拍/戰略分析...');
+    setProgressUI(true, 10, '正在準備 720p WTT 6視角示範與 v3.0 骨架/球拍/戰略分析...');
 
     try {
       const resp = await fetch(`/api/demo/wtt-broadcast?force=${forceReanalyze}`, { method: 'POST' });
       const data = await resp.json();
+      const streamUrl = data.streamUrl || '/api/videos/demo-wtt/stream';
+      state.rawStreamUrl = streamUrl;
+      el.video.setAttribute('data-active-src', streamUrl);
+      el.video.src = streamUrl;
+      el.video.load();
+
       const result = data.cached ? data.result : await pollJob(data.jobId);
       if (result) {
         applyAnalysisResult(result);
-        const cutNote = result.cleanCut ? `，已自動切割 ${result.cleanCut.cleanDuration}s 純固定球桌檔` : '';
+        const catCnt = result.cleanCut?.activeCategoryCount || 1;
+        const cutNote = result.cleanCut ? `，已自動切割合併 ${catCnt} 種視角 MP4` : '';
         showToast(`SpinLab Pro 3.0 分析完成！識別 ${result.rallies.length} 回合、過濾 ${result.replays.length} 重播${cutNote}`, 'success');
       }
     } catch (err) {
@@ -3839,9 +3852,11 @@
   // 16. INIT
   // ==========================================
   window.addEventListener('DOMContentLoaded', async () => {
-    lucide.createIcons();
+    if (window.lucide && typeof window.lucide.createIcons === 'function') {
+      window.lucide.createIcons();
+    }
     bindEvents();
-    await loadWttCatalog();
-    await loadWttBroadcastDemo(false);
+    try { await loadWttCatalog(); } catch (_) {}
+    try { await loadWttBroadcastDemo(false); } catch (_) {}
   });
 })();

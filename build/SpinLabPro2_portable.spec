@@ -62,6 +62,19 @@ for pkg in ("rapidocr_onnxruntime", "onnxruntime", "yt_dlp", "webview"):
     binaries += b
     hiddenimports += h
 
+# Strip ARM64/x86 WebView2Loader.dll so pywebview 6.x cannot hit BadImageFormatException on x64 Windows,
+# and place x64 WebView2Loader.dll right in bundle root & webview/lib!
+datas = [(s, d) for (s, d) in datas if "win-arm64" not in str(s).lower() and "win-x86" not in str(s).lower()]
+binaries = [(s, d) for (s, d) in binaries if "win-arm64" not in str(s).lower() and "win-x86" not in str(s).lower()]
+try:
+    import webview as _wv
+    _wv_x64 = Path(_wv.__file__).resolve().parent / "lib" / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll"
+    if _wv_x64.exists():
+        binaries.append((str(_wv_x64), "."))
+        binaries.append((str(_wv_x64), "webview/lib"))
+except Exception:
+    pass
+
 hiddenimports += collect_submodules("uvicorn")
 hiddenimports += collect_submodules("fastapi")
 hiddenimports += collect_submodules("starlette")

@@ -2,8 +2,9 @@
 
 Starts the embedded FastAPI + RapidOCR + RTMO-s ONNX Pose + RTMDet-Nano-Hand ONNX +
 OpenCV + FFmpeg + yt-dlp server on a free local port and opens a native Windows Edge
-WebView2 window (falling back to the default browser if WebView2 is unavailable).
-Also provides `--self-test` for automated CI verification of frozen PyInstaller EXEs.
+WebView2 window (with automatic x64 WebView2Loader.dll PATH fix, persistent WebView2
+profile storage_path, live /api/ui-ready render watchdog, and seamless Edge/Chrome
+standalone --app window fallback if WebView2 fails or black-screens).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -30,15 +32,138 @@ _BACKEND = _BASE / "backend"
 if _BACKEND.exists() and str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-# Guard sys.stdout / sys.stderr when launched with PyInstaller console=False on Windows
-if sys.stdout is None:
-    sys.stdout = open(os.devnull, "w", encoding="utf-8")
-if sys.stderr is None:
-    sys.stderr = open(os.devnull, "w", encoding="utf-8")
-
 from paths import get_data_dir, is_frozen, resolve_model_path, setup_bundled_binaries  # noqa: E402
 
 setup_bundled_binaries()
+
+# Redirect stdout/stderr to a persistent startup log in frozen console=False mode (never hide errors in devnull!)
+_STARTUP_LOG_FILE = get_data_dir() / "spinlab_startup.log"
+if sys.stdout is None or sys.stderr is None:
+    try:
+        _log_fh = open(_STARTUP_LOG_FILE, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = _log_fh
+        if sys.stderr is None:
+            sys.stderr = _log_fh
+    except OSError:
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
+def _log_startup(msg: str) -> None:
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}"
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
+    try:
+        with open(_STARTUP_LOG_FILE, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+
+
+def _prepare_windows_webview2_env() -> Path:
+    """Fix pywebview 6.x Windows x64 WebView2Loader.dll search order & writable profile directory.
+
+    pywebview 6.2.1 appends win-arm64 BEFORE win-x64 to PATH, which can cause BadImageFormatException
+    on x64 Windows and leave WebView2 stuck on a solid black window. Prepending win-x64 first and
+    using a persistent storage_path avoids both the DLL mismatch and pywebview's destroyed-tempdir bug.
+    """
+    wv_profile = get_data_dir() / "webview2_profile"
+    wv_profile.mkdir(parents=True, exist_ok=True)
+
+    if sys.platform != "win32":
+        return wv_profile
+
+    dll_dirs = [
+        _BASE / "webview" / "lib" / "runtimes" / "win-x64" / "native",
+        _BASE / "webview" / "lib",
+        _BASE,
+    ]
+    if is_frozen():
+        exe_dir = Path(sys.executable).resolve().parent
+        dll_dirs.insert(0, exe_dir)
+        dll_dirs.insert(1, exe_dir / "_internal" / "webview" / "lib" / "runtimes" / "win-x64" / "native")
+        dll_dirs.insert(2, exe_dir / "_internal" / "webview" / "lib")
+
+    cur_path = os.environ.get("PATH", "")
+    parts = [
+        p for p in cur_path.split(os.pathsep)
+        if p and "win-arm64" not in p.lower() and "win-x86" not in p.lower()
+    ]
+    for d in reversed(dll_dirs):
+        if d.exists():
+            ds = str(d)
+            if ds not in parts:
+                parts.insert(0, ds)
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(ds)
+                except OSError:
+                    pass
+    os.environ["PATH"] = os.pathsep.join(parts)
+    os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(wv_profile)
+    return wv_profile
+
+
+def _find_chromium_app_browser() -> str | None:
+    """Locate Microsoft Edge or Google Chrome on Windows for clean standalone --app window mode."""
+    if sys.platform != "win32":
+        return None
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pfx86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local = os.environ.get("LOCALAPPDATA", "")
+    candidates = [
+        Path(pfx86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(pfx86) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(local) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    for name in ("msedge.exe", "chrome.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _launch_browser_app_mode(url: str, server_thread: threading.Thread) -> None:
+    """Open SpinLab Pro 3.0 in clean Edge/Chrome standalone app window (zero tabs) or default browser."""
+    browser_exe = _find_chromium_app_browser()
+    if browser_exe:
+        profile_dir = get_data_dir() / "app_browser_profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            browser_exe,
+            f"--app={url}",
+            "--window-size=1480,940",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-mode",
+        ]
+        _log_startup(f"Launching standalone browser app window: {browser_exe} --app={url}")
+        try:
+            proc = subprocess.Popen(cmd)
+            proc.wait()
+            return
+        except Exception as exc:
+            _log_startup(f"Standalone app launch failed ({exc}); falling back to default web browser.")
+
+    _log_startup(f"Opening default web browser at {url}")
+    webbrowser.open(url)
+    try:
+        while server_thread.is_alive():
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
 
 
 def find_free_port(preferred: int = 8765) -> int:
@@ -85,7 +210,7 @@ def wait_for_server(port: int, timeout_sec: float = 20.0) -> dict:
     raise RuntimeError(f"SpinLab Pro 後端啟動逾時：{last_err}")
 
 
-def run_self_test() -> int:
+def run_self_test(gui_test: bool = False) -> int:
     """Comprehensive frozen-EXE smoke test (used by GitHub Actions windows-latest CI)."""
     log_path = os.environ.get("SPINLAB_SELFTEST_LOG")
     log_lines = []
@@ -100,7 +225,7 @@ def run_self_test() -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 3.0 Frozen Self-Test ===")
+        log("=== SpinLab Pro 3.0.1 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -109,11 +234,12 @@ def run_self_test() -> int:
         log(f"FFmpeg: {ffmpeg_path}")
         assert ffmpeg_path, "FFmpeg not found in bundled PATH!"
 
-        # 2. Verify OpenCV + RapidOCR bundled ONNX models work cleanly
+        # 2. Verify OpenCV + RapidOCR bundled ONNX models + bundled offline vendor JS
         import cv2
         import numpy as np
         from analyzer import map_point_to_zone
         from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
+        from main import UI_READY_EVENT, UI_READY_INFO
         from pose_racket_tracker import get_hand_detector, get_model_status, get_pose_detector
         from scoreboard_ocr import get_ocr_engine
         from video_cutter import (
@@ -176,7 +302,7 @@ def run_self_test() -> int:
         )
         for req_cat in ("fixed_table", "serve_eye_level", "oblique_side", "replay_slowmo", "camera_pan", "closeup_reaction"):
             assert len(cat_segs.get(req_cat) or []) >= 1, f"Missing category segments for {req_cat}"
-        log(f"6-Category Video Cutter segment mapping verified (all 6 categories active).")
+        log("6-Category Video Cutter segment mapping verified (all 6 categories active).")
 
         # 5. Verify Tactical Analytics & AI Coaching Engine
         sample_rallies = [
@@ -211,13 +337,13 @@ def run_self_test() -> int:
 
         log(f"yt-dlp version: {yt_dlp.version.__version__}")
 
-        # 8. Verify FastAPI + Uvicorn HTTP endpoints
+        # 8. Verify FastAPI + Uvicorn HTTP endpoints & local offline vendor scripts
         port = find_free_port(18765)
         server, _ = start_backend_thread(port)
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "3.0.0"
+        assert health.get("version") == "3.0.1"
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
@@ -225,19 +351,76 @@ def run_self_test() -> int:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
             assert "SpinLab Pro 3.0" in html, "Frontend HTML missing expected v3.0 title!"
+            assert "/static/vendor/tailwindcss.min.js" in html, "Local offline Tailwind bundle missing!"
+        for vfile in ("tailwindcss.min.js", "chart.umd.min.js", "lucide.min.js"):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/vendor/{vfile}", timeout=5.0) as r:
+                assert r.status == 200 and len(r.read()) > 50_000, f"Vendor asset {vfile} failed!"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/wtt/catalog", timeout=5.0) as r:
             cat = json.loads(r.read().decode("utf-8"))
             assert cat.get("count", 0) >= 15, f"Expected >=15 curated WTT matches, got {cat.get('count')}"
-        log(f"Frontend & WTT Catalog verified ({cat['count']} matches).")
+        log(f"Frontend, Offline Vendor JS & WTT Catalog verified ({cat['count']} matches).")
 
-        # 9. Verify pywebview import on Windows
+        # 9. Verify Windows WebView2 DLLs, EdgeChromium detection, & optional live GUI render check
         if sys.platform == "win32":
-            import webview  # noqa: F401
+            import logging
+            import struct
 
-            log("pywebview imported cleanly on Windows.")
+            wv_profile = _prepare_windows_webview2_env()
+
+            class _MemHandler(logging.Handler):
+                def emit(self, record):
+                    log(f"[pywebview:{record.levelname}] {record.getMessage()}")
+
+            wv_logger = logging.getLogger("pywebview")
+            wv_logger.setLevel(logging.INFO)
+            wv_logger.addHandler(_MemHandler())
+
+            import webview
+            from webview.platforms import winforms
+
+            log(f"pywebview={getattr(webview, '__version__', '?')} | is_chromium={winforms.is_chromium} | renderer={winforms.renderer}")
+            x64_loader = shutil.which("WebView2Loader.dll", mode=os.F_OK)
+            log(f"WebView2Loader.dll resolved on PATH: {x64_loader}")
+            assert x64_loader, "WebView2Loader.dll not found on PATH!"
+            assert "win-arm64" not in x64_loader.lower(), f"WRONG ARM64 WebView2Loader.dll resolved first: {x64_loader}!"
+            with open(x64_loader, "rb") as _df:
+                _hdr = _df.read(512)
+                _pe_off = struct.unpack_from("<I", _hdr, 0x3C)[0]
+                _df.seek(_pe_off + 4)
+                _machine = struct.unpack("<H", _df.read(2))[0]
+            log(f"WebView2Loader.dll PE Machine=0x{_machine:04X} (expected 0x8664 AMD64)")
+            assert _machine == 0x8664, f"WebView2Loader.dll is NOT x64 AMD64 (got 0x{_machine:04X}): {x64_loader}"
+
+            if gui_test and winforms.is_chromium:
+                UI_READY_EVENT.clear()
+                UI_READY_INFO.clear()
+                webview.settings["ALLOW_DOWNLOADS"] = True
+                test_win = webview.create_window(
+                    title="SpinLab Pro 3.0 GUI Render Smoke Test",
+                    url=f"http://127.0.0.1:{port}/",
+                    width=1280,
+                    height=800,
+                    background_color="#0f172a",
+                )
+
+                def _close_after_ready():
+                    ok = UI_READY_EVENT.wait(timeout=15.0)
+                    log(f"Live Windows WebView2 GUI UI_READY={ok} | info={UI_READY_INFO}")
+                    try:
+                        test_win.destroy()
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_close_after_ready, daemon=True).start()
+                webview.start(gui="edgechromium", private_mode=False, storage_path=str(wv_profile), debug=False)
+                assert UI_READY_EVENT.is_set(), f"Windows WebView2 failed to paint UI within 15s! info={UI_READY_INFO}"
+                assert UI_READY_INFO.get("tailwindReady") is True, f"Tailwind did not load in WebView2: {UI_READY_INFO}"
+                assert UI_READY_INFO.get("chartReady") is True, f"Chart.js did not load in WebView2: {UI_READY_INFO}"
+                assert UI_READY_INFO.get("lucideReady") is True, f"Lucide did not load in WebView2: {UI_READY_INFO}"
+                log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 3.0 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 3.0.1 SELF-TESTS PASSED! ===")
         return 0
     except Exception as exc:
         import traceback
@@ -249,43 +432,85 @@ def run_self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="SpinLab Pro 3.0 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
-    parser.add_argument("--browser", action="store_true", help="Launch in system web browser instead of native window")
+    parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
+    parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
+    parser.add_argument("--disable-gpu", action="store_true", help="Disable WebView2 GPU compositing (safe mode for older graphics drivers)")
     parser.add_argument("--port", type=int, default=8765, help="Preferred localhost port")
     args = parser.parse_args()
 
     if args.self_test:
-        return run_self_test()
+        return run_self_test(gui_test=args.gui_test)
+
+    _log_startup("=== SpinLab Pro 3.0.1 Desktop Startup ===")
+    if args.disable_gpu:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
     port = find_free_port(args.port)
     server, server_thread = start_backend_thread(port)
     wait_for_server(port, timeout_sec=25.0)
     url = f"http://127.0.0.1:{port}/"
+    _log_startup(f"Backend healthy at {url}")
 
-    opened_webview = False
-    if not args.browser:
-        try:
-            import webview
+    from main import UI_READY_EVENT  # noqa: E402
 
+    UI_READY_EVENT.clear()
+
+    if args.browser:
+        _launch_browser_app_mode(url, server_thread)
+        server.should_exit = True
+        return 0
+
+    fallback_to_browser = False
+    try:
+        wv_profile = _prepare_windows_webview2_env()
+        import webview
+
+        use_webview = True
+        if sys.platform == "win32":
+            from webview.platforms import winforms
+
+            _log_startup(f"Windows pywebview renderer={winforms.renderer} is_chromium={winforms.is_chromium}")
+            if not winforms.is_chromium:
+                _log_startup("Edge WebView2 Runtime not detected (avoiding broken IE11 mshtml); switching to browser app mode.")
+                use_webview = False
+                fallback_to_browser = True
+
+        if use_webview:
+            webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 3.0 — AI 固定球桌切割・骨架手拍球追蹤・生物力學與戰略教練系統",
+                title="SpinLab Pro 3.0 — AI 6大運鏡分類切割・骨架手拍球追蹤・生物力學與戰略教練系統",
                 url=url,
                 width=1480,
                 height=940,
                 min_size=(1024, 680),
-                background_color="#070b14",
+                background_color="#0f172a",
             )
-            opened_webview = True
-            webview.start(debug=False)
-        except Exception:
-            opened_webview = False
 
-    if not opened_webview:
-        webbrowser.open(url)
-        try:
-            while server_thread.is_alive():
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            pass
+            def _render_watchdog() -> None:
+                nonlocal fallback_to_browser
+                if not UI_READY_EVENT.wait(timeout=8.0):
+                    _log_startup("WebView2 render watchdog timed out after 8s (black screen protection triggered); switching to Edge/Chrome standalone app window!")
+                    fallback_to_browser = True
+                    try:
+                        window.destroy()
+                    except Exception:
+                        pass
+                else:
+                    _log_startup("WebView2 live UI render confirmed (/api/ui-ready received).")
+
+            threading.Thread(target=_render_watchdog, name="ui-watchdog", daemon=True).start()
+            webview.start(
+                gui="edgechromium" if sys.platform == "win32" else None,
+                private_mode=False,
+                storage_path=str(wv_profile),
+                debug=False,
+            )
+    except Exception as exc:
+        _log_startup(f"WebView2 startup exception ({exc}); falling back to browser app mode.")
+        fallback_to_browser = True
+
+    if fallback_to_browser:
+        _launch_browser_app_mode(url, server_thread)
 
     server.should_exit = True
     return 0

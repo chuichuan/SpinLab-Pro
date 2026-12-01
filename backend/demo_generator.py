@@ -623,83 +623,97 @@ def _draw_camera_pan_scene(img: np.ndarray, t: float, seg: Dict) -> None:
     _draw_wtt_scoreboard(img, seg["games"], seg["pts"], seg["server"])
 
 
+import threading
+
+_DEMO_GEN_LOCK = threading.Lock()
+
+
 def ensure_wtt_demo_video(output_path: str) -> str:
-    """Create the 720p H.264 WTT 6-angle broadcast demo video if not already generated."""
+    """Create the 720p H.264 WTT 6-angle broadcast demo video safely (thread-locked, atomic)."""
     if os.path.exists(output_path) and os.path.getsize(output_path) > 100_000:
         return output_path
 
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    raw_avi = output_path + ".raw.mp4"
-    w, h, fps = 1280, 720, 24
-    total_sec = TIMELINE_SCRIPT[-1]["end"]
-    total_frames = int(round(total_sec * fps))
+    with _DEMO_GEN_LOCK:
+        if os.path.exists(output_path) and os.path.getsize(output_path) > 100_000:
+            return output_path
 
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(raw_avi, fourcc, fps, (w, h))
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        uid = f"{os.getpid()}_{threading.get_ident()}"
+        raw_avi = f"{output_path}.{uid}.raw.mp4"
+        tmp_out = f"{output_path}.{uid}.tmp.mp4"
+        w, h, fps = 1280, 720, 24
+        total_sec = TIMELINE_SCRIPT[-1]["end"]
+        total_frames = int(round(total_sec * fps))
 
-    for f_idx in range(total_frames):
-        t = f_idx / fps
-        seg = TIMELINE_SCRIPT[-1]
-        for s in TIMELINE_SCRIPT:
-            if s["start"] <= t < s["end"]:
-                seg = s
-                break
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(raw_avi, fourcc, fps, (w, h))
 
-        frame = np.zeros((h, w, 3), dtype=np.uint8)
-        st = seg["type"]
-        if st in ("live_rally", "pause_after_point"):
-            _draw_main_broadcast_scene(frame, t, seg)
-        elif st == "serve_eye_level":
-            _draw_serve_eye_level_scene(frame, t, seg)
-        elif st == "oblique_side":
-            _draw_live_oblique_side_scene(frame, t, seg)
-        elif st == "camera_pan":
-            _draw_camera_pan_scene(frame, t, seg)
-        elif st == "replay_hidden_hud":
-            _draw_diagonal_replay_scene(frame, t, seg, show_badge=False)
-        elif st == "replay_badge":
-            _draw_diagonal_replay_scene(frame, t, seg, show_badge=True)
-        elif st == "wipe":
-            _draw_wipe_frame(frame, t, seg)
-        else:
-            _draw_closeup_frame(frame, t, seg)
-        writer.write(frame)
+        for f_idx in range(total_frames):
+            t = f_idx / fps
+            seg = TIMELINE_SCRIPT[-1]
+            for s in TIMELINE_SCRIPT:
+                if s["start"] <= t < s["end"]:
+                    seg = s
+                    break
 
-    writer.release()
+            frame = np.zeros((h, w, 3), dtype=np.uint8)
+            st = seg["type"]
+            if st in ("live_rally", "pause_after_point"):
+                _draw_main_broadcast_scene(frame, t, seg)
+            elif st == "serve_eye_level":
+                _draw_serve_eye_level_scene(frame, t, seg)
+            elif st == "oblique_side":
+                _draw_live_oblique_side_scene(frame, t, seg)
+            elif st == "camera_pan":
+                _draw_camera_pan_scene(frame, t, seg)
+            elif st == "replay_hidden_hud":
+                _draw_diagonal_replay_scene(frame, t, seg, show_badge=False)
+            elif st == "replay_badge":
+                _draw_diagonal_replay_scene(frame, t, seg, show_badge=True)
+            elif st == "wipe":
+                _draw_wipe_frame(frame, t, seg)
+            else:
+                _draw_closeup_frame(frame, t, seg)
+            writer.write(frame)
 
-    # Re-encode to browser-native H.264 (avc1) + faststart for smooth HTML5 <video> streaming & scrubbing
-    import sys
+        writer.release()
 
-    extra_kwargs = {}
-    if sys.platform == "win32":
-        extra_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        import sys
 
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-loglevel",
-            "error",
-            "-i",
-            raw_avi,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "24",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            output_path,
-        ],
-        check=True,
-        **extra_kwargs,
-    )
-    if os.path.exists(raw_avi):
-        os.remove(raw_avi)
-    return output_path
+        extra_kwargs = {}
+        if sys.platform == "win32":
+            extra_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                raw_avi,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "24",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                tmp_out,
+            ],
+            check=True,
+            **extra_kwargs,
+        )
+        os.replace(tmp_out, output_path)
+        if os.path.exists(raw_avi):
+            try:
+                os.remove(raw_avi)
+            except OSError:
+                pass
+        return output_path
 
 
 if __name__ == "__main__":

@@ -64,15 +64,77 @@ def extract_youtube_id(url_or_id: str) -> Optional[str]:
     return None
 
 
-def map_point_to_zone(nx: float, ny: float, roi: Dict[str, float]) -> str:
+def resolve_table_orientation(
+    orientation: str,
+    roi: Dict[str, float],
+    is_broadcast: bool = False,
+) -> str:
+    """Resolve table coordinate orientation ('horizontal_wtt' | 'vertical_club')."""
+    if orientation in ("horizontal_wtt", "vertical_club"):
+        return orientation
+    if is_broadcast:
+        return "horizontal_wtt"
+    # On 16:9 frames, side-elevated horizontal tables appear significantly wider than tall
+    visual_ratio = (max(0.05, roi.get("w", 0.5)) * 16.0) / max(0.05, roi.get("h", 0.4) * 9.0)
+    return "horizontal_wtt" if visual_ratio >= 1.75 else "vertical_club"
+
+
+def map_point_to_zone(
+    nx: float,
+    ny: float,
+    roi: Dict[str, float],
+    orientation: str = "horizontal_wtt",
+) -> str:
+    """Map normalized frame coordinate (nx, ny) to 6 tactical table zones (短球 / 長球 × 正手 / 中路 / 反手).
+
+    - horizontal_wtt: Net is VERTICAL at rx = 0.50 (left player vs right player).
+        Short = near center net (|rx - 0.50| < 0.25); Long = near left/right baselines.
+        FH/Mid/BH maps along vertical ry axis according to each player's facing direction.
+    - vertical_club: Net is HORIZONTAL at ry = 0.50 (far player vs near player).
+        Short = near center net (|ry - 0.50| < 0.25); Long = near far/near baselines.
+        FH/Mid/BH maps along horizontal rx axis.
+    """
     rx = max(0.0, min(1.0, (nx - roi["x"]) / max(0.05, roi["w"])))
     ry = max(0.0, min(1.0, (ny - roi["y"]) / max(0.05, roi["h"])))
-    is_long = ry < 0.52
-    if rx < 0.34:
-        return "反手長" if is_long else "反手短"
-    if rx < 0.67:
-        return "中路長" if is_long else "中路短"
-    return "正手長" if is_long else "正手短"
+
+    if orientation == "horizontal_wtt":
+        is_short = abs(rx - 0.50) < 0.25
+        depth = "短" if is_short else "長"
+        # Right half (rx >= 0.50, player facing left): far sideline ry < 0.34 is FH, near ry >= 0.67 is BH
+        # Left half  (rx < 0.50, player facing right): near sideline ry >= 0.67 is FH, far ry < 0.34 is BH
+        if rx >= 0.50:
+            lane = "正手" if ry < 0.34 else ("中路" if ry < 0.67 else "反手")
+        else:
+            lane = "反手" if ry < 0.34 else ("中路" if ry < 0.67 else "正手")
+        return f"{lane}{depth}"
+
+    # vertical_club (full-table behind-the-player view with horizontal net at ry = 0.50)
+    is_short = abs(ry - 0.50) < 0.25
+    depth = "短" if is_short else "長"
+    lane = "反手" if rx < 0.34 else ("中路" if rx < 0.67 else "正手")
+    return f"{lane}{depth}"
+
+
+def _calc_ball_speed_kmh(
+    x0: float,
+    y0: float,
+    t0: float,
+    x1: float,
+    y1: float,
+    t1: float,
+    roi: Dict[str, float],
+    orientation: str = "horizontal_wtt",
+) -> float:
+    """Compute physically scaled ball speed (km/h) using ITTF 2.74m x 1.525m table dimensions."""
+    dt = max(0.015, t1 - t0)
+    dx = (x1 - x0) / max(0.08, roi["w"])
+    dy = (y1 - y0) / max(0.08, roi["h"])
+    if orientation == "horizontal_wtt":
+        dist_m = math.hypot(dx * 2.74, dy * 1.525)
+    else:
+        dist_m = math.hypot(dx * 1.525, dy * 2.74)
+    return round(min(138.0, (dist_m / dt) * 3.6), 1)
+
 
 
 def _detect_ball_and_motion(
@@ -82,28 +144,40 @@ def _detect_ball_and_motion(
     sensitivity: int = 65,
     ball_color: str = "auto",
 ) -> Tuple[float, Optional[Tuple[float, float]]]:
-    """Fast ROI frame-differencing motion energy (0..100) and white/orange ball centroid."""
+    """Fast court-area frame-differencing motion energy (0..100) and white/orange ball centroid."""
     proc_w, proc_h = 240, 135
     cur = cv2.resize(curr_bgr, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
     if prev_bgr is None:
         return 0.0, None
     prv = cv2.resize(prev_bgr, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
 
+    # Measure rally action energy over an expanded playing-court area (table + players around baselines)
+    ex0 = max(0, min(proc_w - 2, int((roi["x"] - roi["w"] * 0.35) * proc_w)))
+    ey0 = max(0, min(proc_h - 2, int((roi["y"] - roi["h"] * 0.45) * proc_h)))
+    ex1 = max(ex0 + 2, min(proc_w, int((roi["x"] + roi["w"] * 1.35) * proc_w)))
+    ey1 = max(ey0 + 2, min(proc_h, int((roi["y"] + roi["h"] * 1.45) * proc_h)))
+
+    c_eng = cur[ey0:ey1, ex0:ex1]
+    p_eng = prv[ey0:ey1, ex0:ex1]
+    diff_eng = np.mean(np.abs(c_eng.astype(np.float32) - p_eng.astype(np.float32)), axis=2)
+
+    sens_factor = (100 - sensitivity) / 100.0
+    diff_thresh = 14.0 + sens_factor * 24.0
+    active_eng = diff_eng > diff_thresh
+
+    eng_pixels = max(1, (ex1 - ex0) * (ey1 - ey0))
+    energy = float(min(100.0, (float(np.sum(diff_eng[active_eng])) / eng_pixels) * 5.2))
+
+    # Measure ball centroid inside tight table + net airspace
     x0 = max(0, min(proc_w - 2, int(roi["x"] * proc_w)))
-    y0 = max(0, min(proc_h - 2, int(roi["y"] * proc_h)))
+    y0 = max(0, min(proc_h - 2, int((roi["y"] - roi["h"] * 0.35) * proc_h)))
     x1 = max(x0 + 2, min(proc_w, int((roi["x"] + roi["w"]) * proc_w)))
     y1 = max(y0 + 2, min(proc_h, int((roi["y"] + roi["h"]) * proc_h)))
 
     c_roi = cur[y0:y1, x0:x1]
     p_roi = prv[y0:y1, x0:x1]
     diff = np.mean(np.abs(c_roi.astype(np.float32) - p_roi.astype(np.float32)), axis=2)
-
-    sens_factor = (100 - sensitivity) / 100.0
-    diff_thresh = 14.0 + sens_factor * 24.0
     active_mask = diff > diff_thresh
-
-    roi_pixels = max(1, (x1 - x0) * (y1 - y0))
-    energy = float(min(100.0, (float(np.sum(diff[active_mask])) / roi_pixels) * 4.2))
 
     # White / orange ball mask inside active moving pixels
     b = c_roi[:, :, 0].astype(np.int16)
@@ -121,7 +195,7 @@ def _detect_ball_and_motion(
 
     weights = diff * ball_mask
     w_sum = float(np.sum(weights))
-    if w_sum > 55.0:
+    if w_sum > 45.0:
         ys, xs = np.indices(weights.shape)
         bx = (float(np.sum(xs * weights)) / w_sum + x0) / proc_w
         by = (float(np.sum(ys * weights)) / w_sum + y0) / proc_h
@@ -152,10 +226,6 @@ def _build_rallies_and_replays_from_analysis(
         best = min(score_tl, key=lambda x: abs(x["t"] - t))
         return best if abs(best["t"] - t) <= 3.5 else None
 
-    # Candidate segments come from:
-    # A) Non-main diagonal / replay shots (so replays are explicitly detected & audited!)
-    # B) Score-event anchored main-camera windows (ultra-reliable for broadcast footage!)
-    # C) Motion-energy bursts in main broadcast camera (catches rallies even without score OCR!)
     candidates: List[Dict[str, Any]] = []
     used_intervals: List[Tuple[float, float]] = []
 
@@ -179,7 +249,7 @@ def _build_rallies_and_replays_from_analysis(
             )
             used_intervals.append((sh["start"], sh["end"]))
 
-    # 2. Score-event anchored live rallies (bounded cleanly by previous score event so points never merge!)
+    # 2. Score-event anchored live rallies (bounded cleanly by previous score event & main-camera shot start)
     prev_ev_t = 0.0
     for ev in score_events:
         if ev["event_type"] == "highlight_jump" and ev["winner"] == "unknown":
@@ -189,19 +259,19 @@ def _build_rallies_and_replays_from_analysis(
         search_start = max(prev_ev_t + 0.15, ev_t - 9.5)
         main_frs = [f for f in frame_labels if search_start <= f["t"] <= ev_t and f["angle"] == "main_broadcast"]
         if main_frs:
-            seg_end = min(ev_t - 0.1, main_frs[-1]["t"] + 0.25)
-            seg_start = main_frs[-1]["t"]
+            seg_end = min(ev_t - 0.05, main_frs[-1]["t"] + 0.25)
+            main_shot_start = main_frs[-1]["t"]
             for f in reversed(main_frs[:-1]):
-                if seg_start - f["t"] <= 1.6:
-                    seg_start = f["t"]
+                if main_shot_start - f["t"] <= 1.6:
+                    main_shot_start = f["t"]
                 else:
                     break
-            seg_e = [p for p in energy_series if seg_start <= p["t"] <= seg_end and p["energy"] >= 4.5]
+            seg_e = [p for p in energy_series if main_shot_start <= p["t"] <= seg_end and p["energy"] >= 2.2]
             if seg_e:
-                seg_start = max(search_start, seg_e[0]["t"] - 0.3)
-                seg_end = min(ev_t - 0.1, max(seg_e[-1]["t"] + 0.35, seg_start + 1.5))
+                seg_start = max(main_shot_start, seg_e[0]["t"] - 0.25)
+                seg_end = min(ev_t - 0.05, max(seg_e[-1]["t"] + 0.35, seg_start + 1.5))
             else:
-                seg_start = max(search_start, seg_end - 4.0)
+                seg_start = max(main_shot_start, seg_end - 4.0)
             seg_start = max(0.0, round(seg_start, 1))
             seg_end = min(duration, round(max(seg_start + 1.2, seg_end), 1))
             if not overlaps_existing(seg_start, seg_end):
@@ -415,6 +485,11 @@ def _build_rallies_and_replays_from_analysis(
                 "cameraAngle": verdict["camera_angle"],
                 "liveConfidence": verdict["confidence"],
                 "aiReasons": verdict["reasons"],
+                "bounces": [],
+                "shortBounces": 0,
+                "longBounces": 0,
+                "trackingQuality": "pass1_coarse",
+                "dataSource": "pass1_coarse",
                 "note": "｜".join(note_parts),
             }
         )
@@ -423,10 +498,493 @@ def _build_rallies_and_replays_from_analysis(
     return rallies, replays
 
 
+def _classify_rally_phase_and_skill(
+    strokes: int,
+    server_side: Optional[str],
+    rally_id: int,
+    top_zone: str,
+    peak_speed: Optional[int],
+    short_bounces: int = 0,
+    long_bounces: int = 0,
+) -> Tuple[str, str]:
+    """Derive 3-phase classification and primary tactical skill from measured strokes, bounces, and speed."""
+    if strokes >= 5:
+        phase = "rally"
+    elif server_side == "A":
+        phase = "serve" if strokes <= 3 else "rally"
+    elif server_side == "B":
+        phase = "receive"
+    else:
+        phase = "serve" if (strokes <= 3 and rally_id % 2 == 1) else ("receive" if strokes <= 4 else "rally")
+
+    spd = peak_speed or 55
+    is_short_dom = ("短" in top_zone) or (short_bounces > long_bounces and short_bounces >= 2)
+    if phase == "serve":
+        skill = "擺短控制" if (is_short_dom and spd < 58) else "發球直接/搶攻"
+    elif phase == "receive":
+        if is_short_dom:
+            skill = "擺短控制"
+        elif "反手" in top_zone:
+            skill = "反手擰拉"
+        else:
+            skill = "劈長搶攻"
+    else:
+        if is_short_dom:
+            skill = "擺短控制"
+        elif spd >= 68:
+            skill = "正手拉弧圈"
+        else:
+            skill = "反手快撕"
+    return phase, skill
+
+
+def _track_ball_high_fps_for_rallies(
+    video_path: str,
+    rallies: List[Dict[str, Any]],
+    table_roi: Dict[str, float],
+    orientation: str = "horizontal_wtt",
+    sensitivity: int = 65,
+    ball_color: str = "auto",
+    target_fps: float = 25.0,
+    frame_labels: Optional[List[Dict[str, Any]]] = None,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Pass 2 High-FPS (20-25 fps) targeted ball & true table bounce tracker inside verified Live Rallies.
+
+    Uses dual-lag 3-frame temporal differencing (min(|I_t - I_{t-k}|, |I_t - I_{t+k}|) for k in {1, 2})
+    + connected-component small circular bright blob filtering + constant-velocity trajectory linking
+    + vertical velocity reversal (vy: + -> -) table-bounce detection + net-crossing stroke counting.
+    """
+    if not rallies:
+        return [], []
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return [], []
+
+    native_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
+    stride = max(1, int(round(native_fps / max(15.0, float(target_fps)))))
+
+    proc_w = min(640, width)
+    proc_h = max(180, int(round(proc_w * (height / max(1, width)))))
+
+    # Expanded air-space search box around the calibrated table ROI so high arcs & paddle hits stay tracked
+    if orientation == "horizontal_wtt":
+        pad_l, pad_r = 0.26 * table_roi["w"], 0.26 * table_roi["w"]
+        pad_u, pad_d = 0.92 * table_roi["h"], 0.22 * table_roi["h"]
+    else:
+        pad_l, pad_r = 0.18 * table_roi["w"], 0.18 * table_roi["w"]
+        pad_u, pad_d = 0.42 * table_roi["h"], 0.25 * table_roi["h"]
+
+    sx0 = max(0, int(math.floor((table_roi["x"] - pad_l) * proc_w)))
+    sx1 = min(proc_w, int(math.ceil((table_roi["x"] + table_roi["w"] + pad_r) * proc_w)))
+    sy0 = max(0, int(math.floor((table_roi["y"] - pad_u) * proc_h)))
+    sy1 = min(proc_h, int(math.ceil((table_roi["y"] + table_roi["h"] + pad_d) * proc_h)))
+    if sx1 - sx0 < 20 or sy1 - sy0 < 20:
+        cap.release()
+        return [], []
+
+    fl_list = frame_labels or []
+    fl_ts = [float(f["t"]) for f in fl_list]
+    has_non_main = any(f.get("angle") != "main_broadcast" for f in fl_list)
+
+    def _is_main_cam_time(t_val: float) -> bool:
+        if not has_non_main or not fl_ts:
+            return True
+        idx_n = int(np.searchsorted(fl_ts, t_val))
+        best_i = idx_n if idx_n < len(fl_ts) else len(fl_ts) - 1
+        if idx_n > 0 and abs(fl_ts[idx_n - 1] - t_val) < abs(fl_ts[best_i] - t_val):
+            best_i = idx_n - 1
+        return fl_list[best_i].get("angle") == "main_broadcast"
+
+    diff_thresh = max(10, int(round(14 + (100 - sensitivity) * 0.22)))
+    all_tracks: List[Dict[str, Any]] = []
+    all_bounces: List[Dict[str, Any]] = []
+
+    for r_idx, rally in enumerate(rallies):
+        win_start = max(0.0, float(rally["start"]) - 0.18)
+        win_end = float(rally["end"]) + 0.18
+        f_start = max(0, int(math.floor(win_start * native_fps)))
+        f_end = int(math.ceil(win_end * native_fps))
+        if total_frames > 0:
+            f_end = min(total_frames - 1, f_end)
+
+        cap.set(cv2.CAP_PROP_POS_FRAMES, f_start)
+        buf_t: List[float] = []
+        buf_bgr: List[np.ndarray] = []
+        buf_gray: List[np.ndarray] = []
+
+        cur_f = f_start
+        while cur_f <= f_end:
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            if (cur_f - f_start) % stride == 0:
+                ft = round(cur_f / native_fps, 3)
+                if _is_main_cam_time(ft):
+                    small = cv2.resize(fr, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
+                    crop = small[sy0:sy1, sx0:sx1]
+                    buf_t.append(ft)
+                    buf_bgr.append(crop)
+                    buf_gray.append(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))
+            cur_f += 1
+
+        n_frames = len(buf_t)
+        if n_frames < 5:
+            rally["trackingQuality"] = "motion_fallback"
+            rally["dataSource"] = "motion_fallback"
+            continue
+
+        # 1. Extract candidate bright compact moving blobs per frame via dual-lag 3-frame differencing
+        frame_cands: List[List[Dict[str, float]]] = [[] for _ in range(n_frames)]
+        for i in range(1, n_frames - 1):
+            g_cur = buf_gray[i]
+            d3 = np.minimum(cv2.absdiff(g_cur, buf_gray[i - 1]), cv2.absdiff(g_cur, buf_gray[i + 1]))
+            if 2 <= i < n_frames - 2:
+                d3_2 = np.minimum(cv2.absdiff(g_cur, buf_gray[i - 2]), cv2.absdiff(g_cur, buf_gray[i + 2]))
+                d3 = np.maximum(d3, d3_2)
+
+            crop = buf_bgr[i]
+            b_ch = crop[:, :, 0]
+            g_ch = crop[:, :, 1]
+            r_ch = crop[:, :, 2]
+            max_ch = np.maximum(np.maximum(r_ch, g_ch), b_ch)
+            min_ch = np.minimum(np.minimum(r_ch, g_ch), b_ch)
+            sat = max_ch - min_ch
+
+            is_white = (max_ch >= 165) & (sat <= 68)
+            is_orange = (r_ch >= 175) & (g_ch >= 85) & (g_ch <= 205) & (b_ch <= 115) & ((r_ch.astype(np.int16) - b_ch.astype(np.int16)) >= 55)
+            if ball_color == "white":
+                c_mask = is_white
+            elif ball_color == "orange":
+                c_mask = is_orange
+            else:
+                c_mask = is_white | is_orange
+
+            mask = ((d3 >= diff_thresh) & c_mask).astype(np.uint8)
+            n_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+
+            cands: List[Dict[str, float]] = []
+            for k in range(1, n_labels):
+                area = int(stats[k, cv2.CC_STAT_AREA])
+                bw = int(stats[k, cv2.CC_STAT_WIDTH])
+                bh = int(stats[k, cv2.CC_STAT_HEIGHT])
+                if area < 3 or area > 260 or max(bw, bh) > 28:
+                    continue
+                aspect = bw / max(1.0, float(bh))
+                if aspect < 0.28 or aspect > 3.6:
+                    continue
+                fill = area / max(1.0, float(bw * bh))
+                if fill < 0.28:
+                    continue
+
+                lx = int(stats[k, cv2.CC_STAT_LEFT])
+                ly = int(stats[k, cv2.CC_STAT_TOP])
+                sub_lbl = labels[ly : ly + bh, lx : lx + bw] == k
+                sub_val = max_ch[ly : ly + bh, lx : lx + bw]
+                sub_d3 = d3[ly : ly + bh, lx : lx + bw]
+                val_mean = float(np.mean(sub_val[sub_lbl]))
+                d3_mean = float(np.mean(sub_d3[sub_lbl]))
+
+                cx, cy = float(centroids[k][0]), float(centroids[k][1])
+                nx = (sx0 + cx) / proc_w
+                ny = (sy0 + cy) / proc_h
+                rx = (nx - table_roi["x"]) / max(0.05, table_roi["w"])
+                in_table_span = 1.0 if (-0.12 <= rx <= 1.12) else 0.45
+
+                # Prefer bright, compact, crisp ball-sized blobs (4..90 px ideal at 640x360)
+                size_score = 1.0 if 4 <= area <= 95 else max(0.35, 1.0 - (area - 95) / 220.0)
+                quality = (val_mean / 255.0) * 0.45 + min(1.0, d3_mean / 110.0) * 0.30 + fill * 0.15 + size_score * 0.10
+                quality *= in_table_span
+                cands.append({"x": nx, "y": ny, "area": float(area), "quality": quality})
+
+            cands.sort(key=lambda c: c["quality"], reverse=True)
+            frame_cands[i] = cands[:6]
+
+        # 2. Constant-velocity trajectory linking with short occlusion coasting
+        linked: List[Dict[str, Any]] = []
+        vx, vy = 0.0, 0.0
+        has_vel = False
+
+        for i in range(1, n_frames - 1):
+            cands = frame_cands[i]
+            if not cands:
+                continue
+            t = buf_t[i]
+            chosen = None
+
+            if linked and (t - linked[-1]["t"]) <= 0.18:
+                dt = max(0.015, t - linked[-1]["t"])
+                pred_x = linked[-1]["x"] + (vx * dt if has_vel else 0.0)
+                pred_y = linked[-1]["y"] + (vy * dt if has_vel else 0.0)
+
+                best_cost = 1e9
+                for c in cands:
+                    # Physical speed gate (<= 155 km/h max plausible smash)
+                    step_spd = _calc_ball_speed_kmh(
+                        linked[-1]["x"], linked[-1]["y"], linked[-1]["t"],
+                        c["x"], c["y"], t, table_roi, orientation
+                    )
+                    if step_spd > 155.0:
+                        continue
+                    dist_pred = math.hypot(c["x"] - pred_x, c["y"] - pred_y)
+                    dist_last = math.hypot(c["x"] - linked[-1]["x"], c["y"] - linked[-1]["y"])
+                    # Allow generous reversal radius when hitting paddle/table
+                    if dist_last > max(0.14, 1.35 * dt):
+                        continue
+                    cost = dist_pred * 12.0 + dist_last * 3.0 - c["quality"] * 0.55
+                    if cost < best_cost:
+                        best_cost = cost
+                        chosen = c
+            else:
+                # Re-acquire strongest bright blob inside/over table
+                for c in cands:
+                    if c["quality"] >= 0.42:
+                        chosen = c
+                        break
+                has_vel = False
+
+            if chosen is not None:
+                spd = 0.0
+                if linked and (t - linked[-1]["t"]) <= 0.16:
+                    dt = max(0.015, t - linked[-1]["t"])
+                    new_vx = (chosen["x"] - linked[-1]["x"]) / dt
+                    new_vy = (chosen["y"] - linked[-1]["y"]) / dt
+                    vx = 0.65 * new_vx + 0.35 * vx if has_vel else new_vx
+                    vy = 0.65 * new_vy + 0.35 * vy if has_vel else new_vy
+                    has_vel = True
+                    spd = _calc_ball_speed_kmh(
+                        linked[-1]["x"], linked[-1]["y"], linked[-1]["t"],
+                        chosen["x"], chosen["y"], t, table_roi, orientation
+                    )
+                else:
+                    has_vel = False
+
+                z = map_point_to_zone(chosen["x"], chosen["y"], table_roi, orientation)
+                linked.append(
+                    {
+                        "t": t,
+                        "x": round(chosen["x"], 4),
+                        "y": round(chosen["y"], 4),
+                        "speed": spd,
+                        "zone": z,
+                        "isBounce": False,
+                    }
+                )
+
+        # Remove isolated 1-frame speckle outliers far from both neighbors
+        if len(linked) >= 3:
+            cleaned: List[Dict[str, Any]] = [linked[0]]
+            for j in range(1, len(linked) - 1):
+                p_prev, p_cur, p_next = cleaned[-1], linked[j], linked[j + 1]
+                d_pn = math.hypot(p_next["x"] - p_prev["x"], p_next["y"] - p_prev["y"])
+                d_pc = math.hypot(p_cur["x"] - p_prev["x"], p_cur["y"] - p_prev["y"])
+                d_cn = math.hypot(p_next["x"] - p_cur["x"], p_next["y"] - p_cur["y"])
+                if (p_next["t"] - p_prev["t"]) <= 0.18 and d_pc > 0.10 and d_cn > 0.10 and d_pn < 0.08:
+                    continue
+                cleaned.append(p_cur)
+            cleaned.append(linked[-1])
+            linked = cleaned
+
+        if len(linked) < 5:
+            rally["trackingQuality"] = "motion_fallback"
+            rally["dataSource"] = "motion_fallback"
+            continue
+
+        # 3. True Table Bounce Detection (vertical vy reversal + inside table surface + non-reversing cross-axis)
+        raw_bounces: List[Dict[str, Any]] = []
+        n_pts = len(linked)
+        for j in range(1, n_pts - 1):
+            cur = linked[j]
+            # Pick lookback/lookahead points 0.035..0.13s away to handle mid-frame bounces robustly
+            p_in = None
+            for k in range(j - 1, max(-1, j - 4), -1):
+                dt_in = cur["t"] - linked[k]["t"]
+                if 0.03 <= dt_in <= 0.14:
+                    p_in = linked[k]
+                    if dt_in >= 0.055:
+                        break
+            p_out = None
+            for k in range(j + 1, min(n_pts, j + 4)):
+                dt_out = linked[k]["t"] - cur["t"]
+                if 0.03 <= dt_out <= 0.14:
+                    p_out = linked[k]
+                    if dt_out >= 0.055:
+                        break
+            if p_in is None or p_out is None:
+                continue
+
+            rx = (cur["x"] - table_roi["x"]) / max(0.05, table_roi["w"])
+            ry = (cur["y"] - table_roi["y"]) / max(0.05, table_roi["h"])
+            inside_table = (-0.03 <= rx <= 1.03) and (-0.04 <= ry <= 1.08)
+            if not inside_table:
+                continue
+
+            dt_in = max(0.02, cur["t"] - p_in["t"])
+            dt_out = max(0.02, p_out["t"] - cur["t"])
+            vy_in = (cur["y"] - p_in["y"]) / dt_in      # > 0 means descending toward table
+            vy_out = (p_out["y"] - cur["y"]) / dt_out    # < 0 means rebounding upward off table
+            vx_in = (cur["x"] - p_in["x"]) / dt_in
+            vx_out = (p_out["x"] - cur["x"]) / dt_out
+
+            # Local maximum in y (deepest point on table surface)
+            is_local_y_peak = (cur["y"] >= linked[j - 1]["y"] - 0.002) and (cur["y"] >= linked[j + 1]["y"] - 0.002)
+
+            if orientation == "horizontal_wtt":
+                # Table bounce: ball keeps moving in the same horizontal direction (doesn't reverse like a paddle hit!)
+                same_x_dir = (vx_in * vx_out) >= -0.015 * (table_roi["w"] ** 2)
+                is_bounce = (
+                    is_local_y_peak
+                    and same_x_dir
+                    and vy_in > 0.04 * table_roi["h"]
+                    and vy_out < -0.03 * table_roi["h"]
+                    and (vy_in - vy_out) > 0.25 * table_roi["h"]
+                )
+            else:
+                # Vertical behind-the-table camera: bounce produces downward peak OR sharp upward impulse
+                is_bounce = (
+                    (is_local_y_peak and vy_in > 0.03 * table_roi["h"] and vy_out < -0.02 * table_roi["h"])
+                    or ((vy_in - vy_out) > 0.55 * table_roi["h"] and vy_in > 0.0)
+                )
+
+            if is_bounce:
+                z = map_point_to_zone(cur["x"], cur["y"], table_roi, orientation)
+                raw_bounces.append(
+                    {
+                        "idx": j,
+                        "t": cur["t"],
+                        "x": cur["x"],
+                        "y": cur["y"],
+                        "rx": round(max(0.0, min(1.0, rx)), 3),
+                        "ry": round(max(0.0, min(1.0, ry)), 3),
+                        "zone": z,
+                        "isShort": "短" in z,
+                        "side": ("L" if rx < 0.5 else "R") if orientation == "horizontal_wtt" else ("far" if ry < 0.5 else "near"),
+                        "speed": cur["speed"],
+                        "impulse": round(vy_in - vy_out, 4),
+                        "rallyId": rally["id"],
+                    }
+                )
+
+        # Deduplicate bounces within 0.18s keeping the strongest impulse / deepest y contact
+        rally_bounces: List[Dict[str, Any]] = []
+        for b in raw_bounces:
+            if rally_bounces and (b["t"] - rally_bounces[-1]["t"]) <= 0.18:
+                if b["y"] > rally_bounces[-1]["y"] or (abs(b["y"] - rally_bounces[-1]["y"]) < 0.004 and b["impulse"] > rally_bounces[-1]["impulse"]):
+                    rally_bounces[-1] = b
+            else:
+                rally_bounces.append(b)
+
+        for b in rally_bounces:
+            linked[b["idx"]]["isBounce"] = True
+            b.pop("idx", None)
+            b.pop("impulse", None)
+
+        # 4. True Stroke Counting via Net Crossings (with hysteresis & continuity) & Bounces
+        net_crossings = 0
+        last_side: Optional[str] = None
+        last_side_t = -9.0
+        last_cross_t = -9.0
+        for pt in linked:
+            coord = (
+                (pt["x"] - table_roi["x"]) / max(0.05, table_roi["w"])
+                if orientation == "horizontal_wtt"
+                else (pt["y"] - table_roi["y"]) / max(0.05, table_roi["h"])
+            )
+            cur_side = "A" if coord <= 0.43 else ("B" if coord >= 0.57 else None)
+            if cur_side is not None:
+                if (
+                    last_side is not None
+                    and cur_side != last_side
+                    and (pt["t"] - last_side_t) <= 0.45
+                    and (pt["t"] - last_cross_t) >= 0.24
+                ):
+                    net_crossings += 1
+                    last_cross_t = pt["t"]
+                last_side = cur_side
+                last_side_t = pt["t"]
+
+        measured_strokes = max(net_crossings, len(rally_bounces))
+        if measured_strokes < 1:
+            measured_strokes = max(1, int(rally.get("strokes") or 2))
+        measured_strokes = min(40, measured_strokes)
+
+        # 5. Calibrated Velocity (P90 peak + mean moving speed, excluding outlier jumps & stops)
+        valid_speeds = [pt["speed"] for pt in linked if 8.0 <= pt["speed"] <= 135.0]
+        if len(valid_speeds) >= 3:
+            peak_speed = int(round(min(130.0, float(np.percentile(valid_speeds, 90)))))
+            avg_speed = int(round(float(np.mean(valid_speeds))))
+        elif valid_speeds:
+            peak_speed = int(round(max(valid_speeds)))
+            avg_speed = int(round(float(np.mean(valid_speeds))))
+        else:
+            peak_speed = rally.get("peakSpeed")
+            avg_speed = rally.get("avgSpeed")
+
+        short_cnt = sum(1 for b in rally_bounces if b["isShort"])
+        long_cnt = sum(1 for b in rally_bounces if not b["isShort"])
+
+        # Final decisive bounce zone (most tactically meaningful!), or dominant tracked zone if no bounce seen
+        if rally_bounces:
+            top_zone = rally_bounces[-1]["zone"]
+            tracking_q = "high_fps_bounce"
+        else:
+            z_counts: Dict[str, int] = {}
+            for pt in linked:
+                z_counts[pt["zone"]] = z_counts.get(pt["zone"], 0) + 1
+            top_zone = max(z_counts.items(), key=lambda kv: kv[1])[0]
+            tracking_q = "high_fps_track"
+
+        phase, skill = _classify_rally_phase_and_skill(
+            strokes=measured_strokes,
+            server_side=rally.get("server"),
+            rally_id=rally["id"],
+            top_zone=top_zone,
+            peak_speed=peak_speed,
+            short_bounces=short_cnt,
+            long_bounces=long_cnt,
+        )
+
+        rally["strokes"] = measured_strokes
+        rally["peakSpeed"] = peak_speed
+        rally["avgSpeed"] = avg_speed
+        rally["zone"] = top_zone
+        rally["phase"] = phase
+        rally["skill"] = skill
+        rally["bounces"] = rally_bounces
+        rally["shortBounces"] = short_cnt
+        rally["longBounces"] = long_cnt
+        rally["trackingQuality"] = tracking_q
+        rally["dataSource"] = "hd_25fps_measured"
+        if rally_bounces:
+            rally["aiReasons"] = list(rally.get("aiReasons") or [])[:3] + [
+                f"25fps 實測 {len(rally_bounces)} 次著台彈跳（{short_cnt} 短 / {long_cnt} 長）"
+            ]
+
+        all_tracks.extend(linked)
+        all_bounces.extend(rally_bounces)
+
+        if progress_cb:
+            pct = 68 + int(round(((r_idx + 1) / max(1, len(rallies))) * 26))
+            progress_cb(
+                min(95, pct),
+                f"Pass 2 高幀率球體彈跳追蹤：回合 #{rally['id']}/{len(rallies)}（偵測 {len(rally_bounces)} 次著台：{short_cnt} 短 / {long_cnt} 長）",
+            )
+
+    cap.release()
+    all_tracks.sort(key=lambda x: x["t"])
+    all_bounces.sort(key=lambda x: x["t"])
+    return all_tracks, all_bounces
+
+
 def analyze_video_file(
     video_path: str,
     table_roi: Optional[Dict[str, float]] = None,
     scoreboard_roi: Optional[Dict[str, float]] = None,
+    table_orientation: str = "auto",
     sensitivity: int = 65,
     ball_color: str = "auto",
     sample_fps: float = 5.0,
@@ -435,9 +993,15 @@ def analyze_video_file(
     hint_player_a: Optional[str] = None,
     hint_player_b: Optional[str] = None,
     enable_scoreboard_ocr: bool = True,
+    enable_high_fps_tracking: bool = True,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
-    """Run full HD Multi-Angle Broadcast AI analysis on a local MP4/MOV/WebM video file."""
+    """Run full 2-Pass HD Multi-Angle Broadcast AI analysis on a local MP4/MOV/WebM video file.
+
+    Pass 1 (4-5 fps): RapidOCR scoreboard + Farneback optical flow + 6-signal AI replay filtering.
+    Pass 2 (25 fps inside verified Live Rallies): 3-frame differencing ball tracking + true bounce
+        Short/Long placement + net-crossing stroke count + orientation-calibrated speed.
+    """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
         raise RuntimeError(f"無法開啟影片檔案：{video_path}")
@@ -448,13 +1012,13 @@ def analyze_video_file(
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
 
-    roi = table_roi or {"x": 0.22, "y": 0.34, "w": 0.56, "h": 0.44}
+    roi = table_roi or {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
     eff_start = max(0.0, min(start_sec, max(0.0, video_duration - 1.0)))
     eff_end = min(video_duration, eff_start + max_duration) if video_duration > 0 else max_duration
     step_sec = 1.0 / max(2.0, min(12.0, float(sample_fps)))
 
     if progress_cb:
-        progress_cb(5, "正在掃描關鍵影格並自動定位轉播計分板區域...")
+        progress_cb(4, "Pass 1：正在掃描關鍵影格並自動定位轉播計分板區域...")
 
     # Phase 1: Probe ~14 frames across target range to auto-locate scoreboard & template
     probe_frames = []
@@ -468,7 +1032,6 @@ def analyze_video_file(
     if scoreboard_roi:
         sb_roi = dict(scoreboard_roi)
         sb_roi_name = "custom_calibrated"
-        # Build template from probe frames
         grays = []
         for f in probe_frames:
             h = measure_scoreboard_hud_presence(f, sb_roi)
@@ -478,8 +1041,13 @@ def analyze_video_file(
     else:
         sb_roi, sb_roi_name, sb_tpl = auto_locate_scoreboard_roi(probe_frames)
 
+    resolved_orientation = resolve_table_orientation(
+        table_orientation, roi, is_broadcast=(sb_tpl is not None)
+    )
+
     if progress_cb:
-        progress_cb(12, f"已鎖定計分板區域 ({sb_roi_name})，啟動多機位光流 + RapidOCR 逐格分析...")
+        orient_zh = "WTT 橫向左右對打" if resolved_orientation == "horizontal_wtt" else "自拍直向上下對打"
+        progress_cb(10, f"已鎖定計分板 ({sb_roi_name}) 與球桌視角 ({orient_zh})，啟動 Pass 1 OCR + 光流掃描...")
 
     # Phase 2: Sequential frame decode at target sample_fps (much faster than random seeking!)
     frame_stride = max(1, int(round(native_fps * step_sec)))
@@ -533,17 +1101,16 @@ def analyze_video_file(
             hud = measure_scoreboard_hud_presence(frame, sb_roi, ref_template=sb_tpl)
             sb_changed = True
             if prev_sb_crop_gray is not None and hud["std_gray"].shape == prev_sb_crop_gray.shape:
-                # Focus change detection on right-half (games + points digits) to ignore codec flicker
-                cur_digits = hud["std_gray"][:, 98:].astype(np.float32)
-                prv_digits = prev_sb_crop_gray[:, 98:].astype(np.float32)
+                cur_digits = hud["std_gray"][:, 116:].astype(np.float32)
+                prv_digits = prev_sb_crop_gray[:, 116:].astype(np.float32)
                 sb_diff = float(np.mean(np.abs(cur_digits - prv_digits)))
-                sb_changed = sb_diff > 5.2
+                sb_changed = sb_diff > 1.8
             prev_sb_crop_gray = hud["std_gray"]
 
             need_ocr = (
                 enable_scoreboard_ocr
                 and hud["score"] >= 0.34
-                and (sb_changed or (t - last_ocr_t) >= 1.2 or last_ocr_res is None)
+                and (sb_changed or (t - last_ocr_t) >= 3.5 or last_ocr_res is None)
             )
             if need_ocr:
                 ocr_res = read_scoreboard_frame(frame, sb_roi, ref_template=sb_tpl, run_ocr=True)
@@ -568,7 +1135,6 @@ def analyze_video_file(
                     "ocr_confidence": 0.0,
                 }
 
-            # Check top corners for explicit "REPLAY" banner occasionally on non-main shots
             if enable_scoreboard_ocr and sig["main_court_geom"] < 0.45 and processed % 8 == 0:
                 if detect_replay_banner_ocr(frame):
                     ocr_res["explicit_replay_text"] = True
@@ -582,19 +1148,18 @@ def analyze_video_file(
             ocr_observations.append(ocr_obs)
             hud_scores.append(float(ocr_res["hud_score"]))
 
-            # 4. Ball & Motion Energy
+            # 4. Coarse Motion Energy & Pass 1 Ball Hint
             energy, ball_pt = _detect_ball_and_motion(prev_bgr, frame, roi, sensitivity=sensitivity, ball_color=ball_color)
             speed_kmh = 0.0
             if ball_pt is not None:
                 bx, by = ball_pt
                 if prev_ball is not None and (t - prev_ball[0]) <= step_sec * 2.5:
-                    dx = (bx - prev_ball[1]) / max(0.1, roi["w"])
-                    dy = (by - prev_ball[2]) / max(0.1, roi["h"])
-                    dist_m = math.hypot(dx * 1.525, dy * 2.74)
-                    dt = max(0.04, t - prev_ball[0])
-                    speed_kmh = round(min(130.0, (dist_m / dt) * 3.6), 1)
-                zone = map_point_to_zone(bx, by, roi)
-                ball_tracks.append({"t": t, "x": bx, "y": by, "speed": speed_kmh, "zone": zone})
+                    speed_kmh = _calc_ball_speed_kmh(
+                        prev_ball[1], prev_ball[2], prev_ball[0],
+                        bx, by, t, roi, resolved_orientation
+                    )
+                zone = map_point_to_zone(bx, by, roi, resolved_orientation)
+                ball_tracks.append({"t": t, "x": bx, "y": by, "speed": speed_kmh, "zone": zone, "isBounce": False})
                 prev_ball = (t, bx, by)
             else:
                 prev_ball = None
@@ -604,10 +1169,10 @@ def analyze_video_file(
 
             processed += 1
             if progress_cb and (processed % 8 == 0 or processed == total_target_steps):
-                pct = 12 + int(round((processed / max(1, total_target_steps)) * 66))
+                pct = 10 + int(round((processed / max(1, total_target_steps)) * 46))
                 progress_cb(
-                    min(78, pct),
-                    f"AI 視覺解析 {t:.1f}s / {eff_end:.1f}s（計分板 OCR + 光流重播特徵 + 球體追蹤）",
+                    min(56, pct),
+                    f"Pass 1 視覺解析 {t:.1f}s / {eff_end:.1f}s（計分板 OCR + 光流重播特徵）",
                 )
 
         cur_f += 1
@@ -615,16 +1180,13 @@ def analyze_video_file(
     cap.release()
 
     if progress_cb:
-        progress_cb(82, "正在執行桌球比數狀態機驗證與多機位鏡頭聚類...")
+        progress_cb(60, "正在執行桌球比數狀態機驗證、多機位聚類與 6 訊號 AI 重播過濾...")
 
-    # Phase 3: Monotonic score state machine & camera angle clustering
+    # Phase 3: Monotonic score state machine, camera angle clustering, & replay filtering
     score_data = stabilize_score_timeline(
         ocr_observations, hint_player_a=hint_player_a, hint_player_b=hint_player_b
     )
     cam_data = analyze_camera_angles_and_shots(frame_sigs, hud_scores, timestamps, flow_stats=flow_stats)
-
-    if progress_cb:
-        progress_cb(92, "正在執行 6 訊號 AI 重播過濾與三段式戰術統計運算...")
 
     rallies, replays = _build_rallies_and_replays_from_analysis(
         duration=video_duration or (timestamps[-1] if timestamps else 0.0),
@@ -637,12 +1199,44 @@ def analyze_video_file(
         sensitivity=sensitivity,
     )
 
+    # Phase 4 (Pass 2): Targeted 25fps High-Precision Ball & True Bounce Tracking ONLY inside Live Rallies!
+    bounce_events: List[Dict[str, Any]] = []
+    data_provenance = "hd_pass1_coarse"
+    if enable_high_fps_tracking and rallies:
+        if progress_cb:
+            progress_cb(66, f"啟動 Pass 2（25fps 高精度三幀差分球體追蹤與著台短/長球實測，共 {len(rallies)} 回合）...")
+        hf_tracks, bounce_events = _track_ball_high_fps_for_rallies(
+            video_path=video_path,
+            rallies=rallies,
+            table_roi=roi,
+            orientation=resolved_orientation,
+            sensitivity=sensitivity,
+            ball_color=ball_color,
+            target_fps=25.0,
+            frame_labels=cam_data["frame_labels"],
+            progress_cb=progress_cb,
+        )
+        if hf_tracks:
+            ball_tracks = hf_tracks
+            data_provenance = "hd_25fps_ball_tracking"
+            # Refresh energySeries speeds from crisp 25fps ball tracks so charts match measured speed!
+            for pt in energy_series:
+                near = [b["speed"] for b in hf_tracks if abs(b["t"] - pt["t"]) <= 0.25 and b["speed"] > 5]
+                pt["speed"] = round(max(near), 1) if near else 0.0
+
+    short_total = sum(1 for b in bounce_events if b["isShort"])
+    long_total = sum(1 for b in bounce_events if not b["isShort"])
     if progress_cb:
-        progress_cb(100, f"分析完成！共識別 {len(rallies)} 個實戰回合，AI 自動過濾 {len(replays)} 段重播畫面。")
+        progress_cb(
+            100,
+            f"分析完成！識別 {len(rallies)} 個實戰回合、過濾 {len(replays)} 段重播，實測 {len(bounce_events)} 次著台落點（{short_total} 短球 / {long_total} 長球）。",
+        )
 
     return {
         "analysisMode": "hd_broadcast_ai",
-        "analysisLabel": "HD 轉播計分板 OCR + AI 重播辨識",
+        "analysisLabel": "HD 轉播計分板 OCR + AI 重播過濾 + 25fps 球體彈跳追蹤",
+        "dataProvenance": data_provenance,
+        "tableOrientation": resolved_orientation,
         "duration": round(video_duration or (timestamps[-1] if timestamps else 0.0), 2),
         "resolution": [width, height],
         "analyzedRange": [round(eff_start, 1), round(eff_end, 1)],
@@ -659,6 +1253,8 @@ def analyze_video_file(
         "shots": cam_data["shots"],
         "rallies": rallies,
         "replays": replays,
+        "bounceEvents": bounce_events,
+        "bounceSummary": {"total": len(bounce_events), "short": short_total, "long": long_total},
         "energySeries": energy_series,
         "ballTracks": ball_tracks,
     }
@@ -884,15 +1480,13 @@ def analyze_youtube_storyboard(
         if i > 0:
             vis_chg = float(np.mean(np.abs(frame_sigs[i]["gray_small"].astype(np.float32) - frame_sigs[i - 1]["gray_small"].astype(np.float32))))
         if fl["angle"] == "main_broadcast":
-            e = round(min(100.0, 26.0 + hm * 52.0 + min(22.0, vis_chg * 0.6)), 1)
-            spd = round(48.0 + hm * 42.0, 1)
+            e = round(min(100.0, 22.0 + hm * 55.0 + min(23.0, vis_chg * 0.6)), 1)
         elif fl["angle"] == "diagonal_replay_angle":
-            e = round(min(100.0, 18.0 + hm * 35.0), 1)
-            spd = 0.0
+            e = round(min(100.0, 15.0 + hm * 35.0), 1)
         else:
             e = round(min(40.0, 6.0 + hm * 12.0), 1)
-            spd = 0.0
-        energy_series.append({"t": fl["t"], "energy": e, "speed": spd, "heatmap": round(hm, 3)})
+        # Honest: Storyboard thumbnails (~0.5 fps, 160x90) CANNOT measure ball speed -> set None!
+        energy_series.append({"t": fl["t"], "energy": e, "speed": None, "heatmap": round(hm, 3)})
 
     # Build Live Rallies & AI-Filtered Replays directly from real classified broadcast shots!
     rallies: List[Dict[str, Any]] = []
@@ -932,11 +1526,10 @@ def analyze_youtube_storyboard(
             replay_id += 1
             continue
 
-        # Main Broadcast live segment — if long continuous main shot (>18s), subdivide at heatmap peaks into distinct rallies
+        # Main Broadcast live segment — if long continuous main shot (>18s), subdivide into distinct windows
         seg_start, seg_end = sh["start"], sh["end"]
         sub_windows: List[Tuple[float, float]] = []
         if seg_end - seg_start > 18.0:
-            # Split into ~9-12s tactical point windows aligned with heatmap variation
             cursor = seg_start
             while cursor < seg_end - 2.0:
                 nxt = min(seg_end, cursor + 10.5)
@@ -946,57 +1539,54 @@ def analyze_youtube_storyboard(
             sub_windows.append((round(seg_start, 1), round(seg_end, 1)))
 
         for ws, we in sub_windows:
-            dur = max(1.0, we - ws)
             hm_peak = max([heatmap_val_at(t) for t in np.linspace(ws, we, 4)], default=0.5)
-            est_strokes = max(2, min(18, int(round(2.5 + hm_peak * 7.5 + min(4.0, dur * 0.25)))))
-            peak_spd = int(round(58 + hm_peak * 38))
-            avg_spd = int(round(peak_spd * 0.79))
-            phase = "rally" if est_strokes >= 5 else ("serve" if rally_id % 2 == 1 else "receive")
-            zone = ZONES[(rally_id * 2 + int(hm_peak * 5)) % len(ZONES)]
-            skill = (
-                "發球直接/搶攻"
-                if phase == "serve"
-                else ("反手擰拉" if "反手" in zone else "擺短控制" if "短" in zone else "劈長搶攻")
-                if phase == "receive"
-                else ("正手拉弧圈" if peak_spd >= 76 else "反手快撕")
-            )
             reasons = list(verdict["reasons"])
             if hm_peak >= 0.72:
-                reasons.append(f"YouTube 高潮重看熱度 ({int(hm_peak * 100)}%)")
+                reasons.append(f"YouTube 重看熱度高峰 ({int(hm_peak * 100)}%)")
 
+            # Honest Data Provenance: only camera-angle, replay filter & heatmap are real in 3s pre-scan.
+            # Strokes, ball speed, and short/long zones require HD 25fps download or local video!
             rallies.append(
                 {
                     "id": rally_id,
                     "start": ws,
                     "end": we,
-                    "strokes": est_strokes,
-                    "peakSpeed": peak_spd,
-                    "avgSpeed": avg_spd,
-                    "phase": phase,
-                    "zone": zone,
-                    "skill": skill,
+                    "strokes": None,
+                    "peakSpeed": None,
+                    "avgSpeed": None,
+                    "phase": "unmeasured",
+                    "zone": None,
+                    "skill": "需 HD 逐格追蹤",
                     "outcome": "unknown",
                     "winner": "unknown",
-                    "server": "A" if ((rally_id - 1) // 2) % 2 == 0 else "B",
+                    "server": None,
                     "gameNum": 1,
                     "gamesScore": None,
                     "scoreBefore": None,
                     "scoreAfter": None,
-                    "scoreLabel": "點擊 HD 同步掃描自動讀分",
+                    "scoreLabel": "需按「HD 下載深度分析」OCR 讀分",
                     "cameraAngle": "主轉播機位",
                     "liveConfidence": max(0.76, verdict["confidence"]),
+                    "heatmapPeak": round(hm_peak, 3),
+                    "bounces": [],
+                    "shortBounces": 0,
+                    "longBounces": 0,
+                    "trackingQuality": "prescan_camera_only",
+                    "dataSource": "prescan_camera_only",
                     "aiReasons": reasons[:4],
-                    "note": f"主機位實戰片段（熱度 {int(hm_peak * 100)}%）— 可啟動 HD 同步掃描自動讀分",
+                    "note": f"僅完成鏡頭與重播過濾（重看熱度 {int(hm_peak * 100)}%）— 按「HD 下載深度分析」啟動 25fps 實測",
                 }
             )
             rally_id += 1
 
     if progress_cb:
-        progress_cb(100, f"YouTube 預掃描完成！偵測 {len(rallies)} 個主機位實戰段，AI 自動排除 {len(replays)} 段斜角重播！")
+        progress_cb(100, f"YouTube 3 秒快掃完成！識別 {len(rallies)} 個主機位段、排除 {len(replays)} 段重播（球速/短長球需按 HD 下載實測）。")
 
     return {
         "analysisMode": "youtube_storyboard_ai",
-        "analysisLabel": "YouTube 多機位 AI 預掃描（可進階啟用 HD 同步 OCR 讀分）",
+        "analysisLabel": "YouTube 3 秒快掃（實測：鏡頭與重播過濾｜球速與落點需 HD 下載實測）",
+        "dataProvenance": "prescan_camera_only",
+        "tableOrientation": "horizontal_wtt",
         "youtube": {
             "id": meta["id"],
             "url": meta["url"],
@@ -1013,13 +1603,15 @@ def analyze_youtube_storyboard(
         },
         "scoreboardRoi": sb_roi,
         "scoreboardLocation": sb_roi_name,
-        "tableRoi": {"x": 0.24, "y": 0.36, "w": 0.52, "h": 0.42},
+        "tableRoi": {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22},
         "mainCamCoverage": cam_data["main_cam_coverage"],
         "scoreEvents": [],
         "scoreTimeline": [],
         "shots": shots,
         "rallies": rallies,
         "replays": replays,
+        "bounceEvents": [],
+        "bounceSummary": {"total": 0, "short": 0, "long": 0},
         "energySeries": energy_series,
         "ballTracks": [],
         "sampledFrames": len(frames),
@@ -1037,13 +1629,15 @@ class LiveScanSession:
         player_b_hint: str = "Player B",
         table_roi: Optional[Dict[str, float]] = None,
         scoreboard_roi: Optional[Dict[str, float]] = None,
+        table_orientation: str = "auto",
     ):
         self.session_id = session_id
         self.duration = duration
         self.player_a_hint = player_a_hint
         self.player_b_hint = player_b_hint
-        self.table_roi = table_roi or {"x": 0.22, "y": 0.34, "w": 0.56, "h": 0.44}
+        self.table_roi = table_roi or {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
         self.scoreboard_roi = scoreboard_roi or {"x": 0.03, "y": 0.855, "w": 0.28, "h": 0.115}
+        self.table_orientation = resolve_table_orientation(table_orientation, self.table_roi, is_broadcast=True)
 
         self.timestamps: List[float] = []
         self.frame_sigs: List[Dict[str, Any]] = []
@@ -1098,11 +1692,12 @@ class LiveScanSession:
         if ball_pt is not None:
             bx, by = ball_pt
             if self.prev_ball is not None and 0.03 <= (t - self.prev_ball[0]) <= 1.2:
-                dx = (bx - self.prev_ball[1]) / max(0.1, self.table_roi["w"])
-                dy = (by - self.prev_ball[2]) / max(0.1, self.table_roi["h"])
-                speed_kmh = round(min(130.0, (math.hypot(dx * 1.525, dy * 2.74) / (t - self.prev_ball[0])) * 3.6), 1)
-            zone = map_point_to_zone(bx, by, self.table_roi)
-            self.ball_tracks.append({"t": t, "x": bx, "y": by, "speed": speed_kmh, "zone": zone})
+                speed_kmh = _calc_ball_speed_kmh(
+                    self.prev_ball[1], self.prev_ball[2], self.prev_ball[0],
+                    bx, by, t, self.table_roi, self.table_orientation
+                )
+            zone = map_point_to_zone(bx, by, self.table_roi, self.table_orientation)
+            self.ball_tracks.append({"t": t, "x": bx, "y": by, "speed": speed_kmh, "zone": zone, "isBounce": False})
             self.prev_ball = (t, bx, by)
         else:
             self.prev_ball = None
@@ -1115,7 +1710,6 @@ class LiveScanSession:
         self.ocr_observations.append(ocr_obs)
         self.energy_series.append({"t": t, "energy": energy, "speed": speed_kmh})
 
-        # Quick live frame status for real-time HUD feedback
         is_likely_replay = bool(
             ocr_res.get("explicit_replay_text")
             or (sig["main_court_geom"] < 0.45 and sig["court_floor_ratio"] >= 0.45)
@@ -1142,7 +1736,6 @@ class LiveScanSession:
         }
 
     def finalize(self) -> Dict[str, Any]:
-        # Sort by timestamp in case user seeked
         order = np.argsort(self.timestamps).tolist() if self.timestamps else []
         ts = [self.timestamps[i] for i in order]
         sigs = [self.frame_sigs[i] for i in order]
@@ -1166,6 +1759,8 @@ class LiveScanSession:
         return {
             "analysisMode": "live_hd_ocr_ai",
             "analysisLabel": "YouTube HD 即時截圖 OCR + AI 重播過濾",
+            "dataProvenance": "live_hd_ocr_ai",
+            "tableOrientation": self.table_orientation,
             "duration": round(self.duration or (ts[-1] if ts else 60.0), 2),
             "players": {"A": score_data["player_a"], "B": score_data["player_b"]},
             "scoreboardRoi": self.scoreboard_roi,
@@ -1176,6 +1771,8 @@ class LiveScanSession:
             "shots": cam_data["shots"],
             "rallies": rallies,
             "replays": replays,
+            "bounceEvents": [],
+            "bounceSummary": {"total": 0, "short": 0, "long": 0},
             "energySeries": energies,
             "ballTracks": self.ball_tracks,
             "sampledFrames": len(ts),

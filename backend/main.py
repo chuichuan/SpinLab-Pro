@@ -47,9 +47,9 @@ ANALYSES_DIR = CACHE_DIR / "analyses"
 for d in (VIDEOS_DIR, UPLOADS_DIR, ANALYSES_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
-WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast.mp4"
+WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v21.mp4"
 
-app = FastAPI(title="SpinLab Pro 2.0 — AI 桌球多視角影片分析系統", version="2.0.0")
+app = FastAPI(title="SpinLab Pro 2.1 — AI 桌球多視角與 25fps 球體彈跳分析系統", version="2.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -168,18 +168,22 @@ class YouTubeDownloadAnalyzeRequest(BaseModel):
     cookiesBrowser: Optional[str] = None
     scoreboardRoi: Optional[Dict[str, float]] = None
     tableRoi: Optional[Dict[str, float]] = None
+    tableOrientation: str = "auto"
+    enableHighFpsTracking: bool = True
 
 
 class AnalyzeVideoRequest(BaseModel):
     videoId: str
     tableRoi: Optional[Dict[str, float]] = None
     scoreboardRoi: Optional[Dict[str, float]] = None
+    tableOrientation: str = "auto"
     sensitivity: int = 65
     ballColor: str = "auto"
     sampleFps: float = 4.0
     startSec: float = 0.0
     maxDuration: float = 240.0
     enableOcr: bool = True
+    enableHighFpsTracking: bool = True
     playerAHint: Optional[str] = None
     playerBHint: Optional[str] = None
 
@@ -190,6 +194,7 @@ class LiveScanStartRequest(BaseModel):
     playerBHint: str = "Player B"
     tableRoi: Optional[Dict[str, float]] = None
     scoreboardRoi: Optional[Dict[str, float]] = None
+    tableOrientation: str = "auto"
 
 
 class LiveScanFrameRequest(BaseModel):
@@ -212,7 +217,7 @@ def serve_index():
 def health_check():
     return {
         "status": "ok",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "desktopFrozen": is_frozen(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
         "dataDir": str(CACHE_DIR),
@@ -220,7 +225,8 @@ def health_check():
             "RapidOCR Broadcast Scoreboard Reader",
             "6-Signal Multi-Angle AI Replay Detector",
             "Farneback Optical Flow Slow-Motion Analyzer",
-            "YouTube WTT HD Downloader & Storyboard Pre-Scanner",
+            "Pass 2 25fps 3-Frame Diff Ball & True Bounce Tracker (Short/Long)",
+            "YouTube WTT HD Downloader & Honest Storyboard Pre-Scanner",
         ],
     }
 
@@ -251,7 +257,7 @@ def api_youtube_prescan(req: YouTubeRequest):
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址（例如 https://www.youtube.com/watch?v=...）")
 
-    cache_file = ANALYSES_DIR / f"yt_prescan_{vid}.json"
+    cache_file = ANALYSES_DIR / f"yt_prescan_v21_{vid}.json"
     if cache_file.exists() and not req.force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         return {"cached": True, "result": cached}
@@ -275,12 +281,12 @@ def api_youtube_prescan(req: YouTubeRequest):
 
 @app.post("/api/youtube/download-analyze")
 def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
-    """Full Windows Desktop workflow: Download YouTube HD MP4 via yt_dlp + run full RapidOCR + Replay AI."""
+    """Full Windows Desktop workflow: Download YouTube HD MP4 via yt_dlp + run Pass 1 OCR/Replay + Pass 2 25fps Ball Bounce Tracking."""
     vid = extract_youtube_id(req.url)
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址")
 
-    cache_file = ANALYSES_DIR / f"yt_hd_{vid}.json"
+    cache_file = ANALYSES_DIR / f"yt_hd_v21_{vid}.json"
     video_file = VIDEOS_DIR / f"yt_{vid}.mp4"
     if cache_file.exists() and video_file.exists() and not req.force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -288,7 +294,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
         cached["downloadedMp4"] = True
         return {"cached": True, "result": cached}
 
-    jid = _create_job("正在下載 YouTube 高畫質影片並啟動滿血計分板 RapidOCR + AI 重播分析...")
+    jid = _create_job("正在下載 YouTube 高畫質影片並啟動滿血計分板 OCR + 25fps 球體彈跳追蹤...")
 
     def worker():
         try:
@@ -302,10 +308,12 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
                 meta["video_path"],
                 table_roi=req.tableRoi,
                 scoreboard_roi=req.scoreboardRoi,
+                table_orientation=req.tableOrientation,
                 sensitivity=req.sensitivity,
                 sample_fps=req.sampleFps,
                 max_duration=req.maxDuration,
                 enable_scoreboard_ocr=True,
+                enable_high_fps_tracking=req.enableHighFpsTracking,
                 hint_player_a=meta["player_a"],
                 hint_player_b=meta["player_b"],
                 progress_cb=lambda p, m: _update_job(jid, 35 + int(p * 0.65), m),
@@ -352,29 +360,31 @@ def stream_youtube_downloaded(video_id: str, request: Request):
 
 @app.post("/api/demo/wtt-broadcast")
 def api_demo_wtt_broadcast(force: bool = False):
-    """Run (or return cached) real HD RapidOCR + 6-Signal Replay AI analysis on the 720p WTT Broadcast Demo."""
+    """Run (or return cached) full 2-Pass HD RapidOCR + Replay AI + 25fps Bounce Tracking on the 720p WTT Demo."""
     ensure_wtt_demo_video(str(WTT_DEMO_MP4))
-    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai.json"
+    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v21.json"
     if cache_file.exists() and not force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         cached["streamUrl"] = "/api/videos/demo-wtt/stream"
         return {"cached": True, "videoId": "demo-wtt", "streamUrl": "/api/videos/demo-wtt/stream", "result": cached}
 
-    jid = _create_job("正在對 720p WTT 多視角示範影片執行 RapidOCR 計分板辨識與 AI 重播過濾...")
+    jid = _create_job("正在對 720p WTT 多視角示範執行 RapidOCR 計分板辨識、重播過濾與 25fps 球體彈跳追蹤...")
 
     def worker():
         try:
             res = analyze_video_file(
                 str(WTT_DEMO_MP4),
-                table_roi={"x": 0.24, "y": 0.34, "w": 0.52, "h": 0.44},
+                table_roi={"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22},
+                table_orientation="horizontal_wtt",
                 sample_fps=4.0,
                 enable_scoreboard_ocr=True,
+                enable_high_fps_tracking=True,
                 hint_player_a="WANG CHUQIN (王楚欽)",
                 hint_player_b="LIN YUN-JU (林昀儒)",
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
             res["streamUrl"] = "/api/videos/demo-wtt/stream"
-            res["videoName"] = "WTT 新加坡大滿貫示範 (720p 多視角轉播＋慢動作重播)"
+            res["videoName"] = "WTT 新加坡大滿貫示範 (720p 多視角＋25fps 短/長球實測)"
             cache_file.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
             _finish_job(jid, res)
         except Exception as exc:
@@ -426,7 +436,7 @@ def stream_uploaded_video(video_id: str, request: Request):
 @app.post("/api/analyze/video")
 def api_analyze_video(req: AnalyzeVideoRequest):
     path = _resolve_video_path(req.videoId)
-    jid = _create_job("啟動後端 Python AI 引擎（RapidOCR 計分板 + 6 訊號重播辨識 + 球體追蹤）...")
+    jid = _create_job("啟動後端 Python AI 引擎（Pass 1 OCR+重播過濾 → Pass 2 25fps 球體彈跳追蹤）...")
 
     def worker():
         try:
@@ -434,6 +444,7 @@ def api_analyze_video(req: AnalyzeVideoRequest):
                 str(path),
                 table_roi=req.tableRoi,
                 scoreboard_roi=req.scoreboardRoi,
+                table_orientation=req.tableOrientation,
                 sensitivity=req.sensitivity,
                 ball_color=req.ballColor,
                 sample_fps=req.sampleFps,
@@ -442,6 +453,7 @@ def api_analyze_video(req: AnalyzeVideoRequest):
                 hint_player_a=req.playerAHint,
                 hint_player_b=req.playerBHint,
                 enable_scoreboard_ocr=req.enableOcr,
+                enable_high_fps_tracking=req.enableHighFpsTracking,
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
             _finish_job(jid, res)
@@ -474,6 +486,7 @@ def api_live_scan_start(req: LiveScanStartRequest):
         player_b_hint=req.playerBHint,
         table_roi=req.tableRoi,
         scoreboard_roi=req.scoreboardRoi,
+        table_orientation=req.tableOrientation,
     )
     with SESSIONS_LOCK:
         LIVE_SESSIONS[sid] = session

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpinLab Pro 2.0 — AI 多視角桌球與 WTT 轉播自動分析系統</title>
-  <meta name="description" content="支援貼上 YouTube 連結與 WTT 賽事庫的 AI 桌球分析系統：自動辨識轉播計分板選手名稱與局數比數、6 訊號 AI 過濾慢動作重播，同步產出三段式技術統計與落點熱區。" />
+  <title>SpinLab Pro 2.1 — AI 多視角桌球與 25fps 球體彈跳分析系統</title>
+  <meta name="description" content="支援貼上 YouTube 連結與 WTT 賽事庫的 AI 桌球分析系統：自動辨識轉播計分板選手名稱與局數比數、6 訊號 AI 過濾慢動作重播、25fps 三幀差分球體彈跳追蹤（精準區分短球與長球）。" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -38,13 +38,13 @@
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 2.0</h1>
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 2.1</h1>
             <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-              WTT 多視角實測模式
+              WTT 多視角＋25fps 彈跳實測
             </span>
           </div>
-          <p class="text-[11px] text-slate-400 truncate">YouTube / WTT 轉播計分板 OCR · AI 重播過濾 · 三段式技術自動分析</p>
+          <p class="text-[11px] text-slate-400 truncate">YouTube / WTT 轉播計分板 OCR · AI 重播過濾 · 25fps 著台彈跳短/長球實測</p>
         </div>
       </div>
 
@@ -183,6 +183,17 @@
         </button>
       </div>
     </section>
+
+    <!-- Data Provenance Transparency Strip -->
+    <div id="provenance-banner" class="hidden rounded-xl px-3.5 py-2 border text-xs flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span id="provenance-badge" class="px-2 py-0.5 rounded-md font-bold text-[11px] shrink-0"></span>
+        <span id="provenance-text" class="text-slate-200"></span>
+      </div>
+      <button id="btn-provenance-upgrade-hd" type="button" class="hidden px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] transition cursor-pointer shrink-0">
+        立即執行 HD 下載＋25fps 球體實測
+      </button>
+    </div>
 
     <!-- Live HD Capture Active Status Strip (hidden unless scanning YouTube live) -->
     <div id="live-scan-banner" class="hidden studio-card rounded-xl px-4 py-2.5 border-rose-500/45 flex flex-wrap items-center justify-between gap-3">
@@ -377,21 +388,30 @@
 
           <div class="grid grid-cols-2 gap-2.5">
             <div>
-              <label for="select-analysis-engine" class="block text-[11px] text-slate-400 mb-1">分析引擎模式（上傳影片）</label>
-              <select id="select-analysis-engine" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
-                <option value="backend-ai">後端 AI：計分板 OCR + 重播過濾</option>
-                <option value="browser-fast">瀏覽器快速模式（單一固定機位）</option>
+              <label for="select-table-orientation" class="block text-[11px] text-slate-400 mb-1">球桌拍攝視角（決定短/長球座標）</label>
+              <select id="select-table-orientation" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+                <option value="auto">自動判斷（轉播＝橫向 / 自拍＝直向）</option>
+                <option value="horizontal_wtt">WTT 橫向（左右對打・中網垂直）</option>
+                <option value="vertical_club">自拍直向（上下對打・中網水平）</option>
               </select>
             </div>
             <div>
-              <label for="select-style" class="block text-[11px] text-slate-400 mb-1">分析對象打法設定</label>
-              <select id="select-style" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
-                <option value="lhs-inverted">左手橫拍兩面反膠 (如林昀儒/王楚欽)</option>
-                <option value="rhs-inverted">右手橫拍兩面反膠</option>
-                <option value="penhold">直拍橫打 (如 F. 勒布倫)</option>
-                <option value="rhs-pips">右手橫拍顆粒 / 削球</option>
+              <label for="select-analysis-engine" class="block text-[11px] text-slate-400 mb-1">分析引擎模式（上傳影片）</label>
+              <select id="select-analysis-engine" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+                <option value="backend-ai">後端 AI：OCR + 重播 + 25fps 彈跳</option>
+                <option value="browser-fast">瀏覽器快速模式（單一固定機位）</option>
               </select>
             </div>
+          </div>
+
+          <div>
+            <label for="select-style" class="block text-[11px] text-slate-400 mb-1">分析對象打法設定</label>
+            <select id="select-style" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+              <option value="lhs-inverted">左手橫拍兩面反膠 (如林昀儒/王楚欽)</option>
+              <option value="rhs-inverted">右手橫拍兩面反膠</option>
+              <option value="penhold">直拍橫打 (如 F. 勒布倫)</option>
+              <option value="rhs-pips">右手橫拍顆粒 / 削球</option>
+            </select>
           </div>
 
           <div class="grid grid-cols-2 gap-3 pt-0.5">
@@ -617,9 +637,12 @@
             <div class="relative flex-1 flex items-center justify-center bg-slate-900/60 rounded-lg p-3 border border-slate-800/70 min-h-[260px]">
               <canvas id="heatmap-canvas" width="320" height="250" class="max-w-full h-auto"></canvas>
             </div>
-            <div class="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-              <span>上方：對手底線（長球）</span>
-              <span>下方：球網側（短球）</span>
+            <div id="heatmap-bounce-summary" class="mt-2 px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 text-[11px] flex items-center justify-between gap-2 text-slate-300">
+              <span>實測短球 / 長球比例：--</span>
+            </div>
+            <div class="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
+              <span>上方：底線區（長球）</span>
+              <span>下方：網前區（短球）</span>
             </div>
           </div>
 

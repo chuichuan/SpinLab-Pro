@@ -5,17 +5,20 @@
   // 1. CONSTANTS & APPLICATION STATE
   // ==========================================
   const ZONES = ['正手短', '中路短', '反手短', '正手長', '中路長', '反手長'];
-  const SKILLS = ['正手拉弧圈', '反手快撕', '擺短控制', '劈長搶攻', '反手擰拉', '發球直接/搶攻', '防守反擊', '中台對拉'];
+  const SKILLS = ['正手拉弧圈', '反手快撕', '擺短控制', '劈長搶攻', '反手擰拉', '發球直接/搶攻', '防守反擊', '中台對拉', '需 HD 逐格追蹤'];
   const PHASE_META = {
-    serve:   { label: '發球搶攻段', color: '#22d3ee', bg: 'rgba(34,211,238,0.22)' },
-    receive: { label: '接發球搶攻段', color: '#fbbf24', bg: 'rgba(251,191,36,0.22)' },
-    rally:   { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' }
+    serve:      { label: '發球搶攻段', color: '#22d3ee', bg: 'rgba(34,211,238,0.22)' },
+    receive:    { label: '接發球搶攻段', color: '#fbbf24', bg: 'rgba(251,191,36,0.22)' },
+    rally:      { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' },
+    unmeasured: { label: '主機位段 (未測板數)', color: '#94a3b8', bg: 'rgba(148,163,184,0.20)' }
   };
 
   const state = {
     mode: 'wtt-demo', // 'wtt-demo' | 'youtube' | 'video' | 'v1-demo'
     analysisMode: 'hd_broadcast_ai',
-    videoName: 'WTT 新加坡大滿貫示範 (720p 多視角轉播＋慢動作重播)',
+    dataProvenance: 'hd_25fps_ball_tracking',
+    tableOrientation: 'horizontal_wtt',
+    videoName: 'WTT 新加坡大滿貫示範 (720p 多視角＋25fps 短/長球實測)',
     videoUrl: null,
     uploadedVideoId: null,
     uploadedFile: null,
@@ -38,7 +41,7 @@
     // Calibration ('table' | 'scoreboard' | null)
     editTarget: null,
     roiDragStart: null,
-    roi: { x: 0.24, y: 0.34, w: 0.52, h: 0.44 },
+    roi: { x: 0.34, y: 0.41, w: 0.32, h: 0.22 },
     scoreboardRoi: { x: 0.03, y: 0.855, w: 0.28, h: 0.115 },
 
     // Match & Perspective
@@ -48,6 +51,7 @@
 
     settings: {
       engine: 'backend-ai',
+      tableOrientation: 'auto',
       style: 'lhs-inverted',
       ballColor: 'auto',
       sensitivity: 65,
@@ -64,6 +68,8 @@
     shots: [],
     scoreEvents: [],
     scoreTimeline: [],
+    bounceEvents: [],
+    bounceSummary: { total: 0, short: 0, long: 0 },
     energySeries: [],
     ballTracks: [],
 
@@ -183,8 +189,14 @@
     kpiMainCam: $('kpi-main-cam'),
     kpiAvgStrokes: $('kpi-avg-strokes'),
 
+    provenanceBanner: $('provenance-banner'),
+    provenanceBadge: $('provenance-badge'),
+    provenanceText: $('provenance-text'),
+    btnProvenanceUpgradeHd: $('btn-provenance-upgrade-hd'),
+
     btnCalibrateRoi: $('btn-calibrate-roi'),
     btnCalibrateSb: $('btn-calibrate-sb'),
+    selectTableOrientation: $('select-table-orientation'),
     selectEngine: $('select-analysis-engine'),
     selectStyle: $('select-style'),
     selectBallColor: $('select-ball-color'),
@@ -210,6 +222,7 @@
 
     heatmapFilter: $('heatmap-filter'),
     heatmapCanvas: $('heatmap-canvas'),
+    heatmapBounceSummary: $('heatmap-bounce-summary'),
     filterPhase: $('filter-phase'),
     filterOutcome: $('filter-outcome'),
     rallyTableBody: $('rally-table-body'),
@@ -280,13 +293,34 @@
     return name.length > 14 ? name.slice(0, 14) : name;
   }
 
+  function getResolvedOrientation() {
+    if (state.settings.tableOrientation === 'horizontal_wtt' || state.settings.tableOrientation === 'vertical_club') {
+      return state.settings.tableOrientation;
+    }
+    if (state.mode === 'v1-demo') return 'vertical_club';
+    if (state.tableOrientation === 'horizontal_wtt' || state.tableOrientation === 'vertical_club') {
+      return state.tableOrientation;
+    }
+    const visRatio = (Math.max(0.05, state.roi.w) * 16) / Math.max(0.05, state.roi.h * 9);
+    return visRatio >= 1.75 ? 'horizontal_wtt' : 'vertical_club';
+  }
+
   function mapPointToZone(nx, ny) {
     const rx = Math.max(0, Math.min(1, (nx - state.roi.x) / Math.max(0.05, state.roi.w)));
     const ry = Math.max(0, Math.min(1, (ny - state.roi.y) / Math.max(0.05, state.roi.h)));
-    const isLong = ry < 0.52;
-    if (rx < 0.34) return isLong ? '反手長' : '反手短';
-    if (rx < 0.67) return isLong ? '中路長' : '中路短';
-    return isLong ? '正手長' : '正手短';
+    const orient = getResolvedOrientation();
+    if (orient === 'horizontal_wtt') {
+      const isShort = Math.abs(rx - 0.5) < 0.25;
+      const depth = isShort ? '短' : '長';
+      const lane = rx >= 0.5
+        ? (ry < 0.34 ? '正手' : ry < 0.67 ? '中路' : '反手')
+        : (ry < 0.34 ? '反手' : ry < 0.67 ? '中路' : '正手');
+      return `${lane}${depth}`;
+    }
+    const isShort = Math.abs(ry - 0.5) < 0.25;
+    const depth = isShort ? '短' : '長';
+    const lane = rx < 0.34 ? '反手' : rx < 0.67 ? '中路' : '正手';
+    return `${lane}${depth}`;
   }
 
   function zoneToNormalizedCoord(zone) {
@@ -344,6 +378,7 @@
 
   function getEffectivePhase(r) {
     if (r.manualPhase) return r.phase;
+    if (r.strokes == null) return 'unmeasured';
     if (r.strokes >= 5) return 'rally';
     if (r.server === 'A' || r.server === 'B') {
       if (r.server === state.perspective) return r.strokes <= 3 ? 'serve' : 'rally';
@@ -445,9 +480,44 @@
     return null;
   }
 
+  function renderProvenanceBanner() {
+    if (!el.provenanceBanner) return;
+    const prov = state.dataProvenance;
+    const bs = state.bounceSummary || { total: 0, short: 0, long: 0 };
+    const orientZh = getResolvedOrientation() === 'horizontal_wtt' ? 'WTT 橫向左右視角' : '自拍直向上下視角';
+
+    el.provenanceBanner.classList.remove('hidden');
+    el.btnProvenanceUpgradeHd.classList.add('hidden');
+
+    if (prov === 'hd_25fps_ball_tracking') {
+      el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-emerald-500/35 bg-emerald-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
+      el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-emerald-500/20 text-emerald-300 shrink-0';
+      el.provenanceBadge.textContent = '25fps 真實球體彈跳實測';
+      el.provenanceText.textContent = `球桌座標：${orientZh}｜Pass 2 三幀差分已實測 ${bs.total} 次著台彈跳（${bs.short} 次短球 / ${bs.long} 次長球），球速、板數與落點均為實測數據。`;
+    } else if (prov === 'prescan_camera_only') {
+      el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-amber-500/40 bg-amber-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
+      el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-amber-500/20 text-amber-300 shrink-0';
+      el.provenanceBadge.textContent = '3 秒快掃模式（僅實測鏡頭與重播）';
+      el.provenanceText.textContent = '縮圖僅 ~0.5fps，系統不虛構球速、板數與短長球落點。點擊右側「HD 下載＋25fps 實測」即可取得完整真實數據！';
+      if (state.youtubeUrl) el.btnProvenanceUpgradeHd.classList.remove('hidden');
+    } else if (prov === 'v1_demo') {
+      el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-slate-700 bg-slate-900/80 text-xs flex flex-wrap items-center justify-between gap-2';
+      el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-slate-800 text-slate-300 shrink-0';
+      el.provenanceBadge.textContent = '固定機位互動示範（模擬資料）';
+      el.provenanceText.textContent = '此模式為原版互動教學示範資料。欲檢視真實 AI 辨識結果，請切回「WTT 多視角示範」、貼上 YouTube 連結或上傳影片。';
+    } else {
+      el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-cyan-500/35 bg-cyan-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
+      el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-cyan-500/20 text-cyan-300 shrink-0';
+      el.provenanceBadge.textContent = 'HD 視覺分析模式';
+      el.provenanceText.textContent = `球桌座標：${orientZh}｜已完成計分板 OCR 與 AI 重播過濾。`;
+    }
+  }
+
   function applyAnalysisResult(res) {
     if (!res) return;
     state.analysisMode = res.analysisMode || 'hd_broadcast_ai';
+    state.dataProvenance = res.dataProvenance || (res.analysisMode === 'youtube_storyboard_ai' ? 'prescan_camera_only' : 'hd_pass1_coarse');
+    if (res.tableOrientation) state.tableOrientation = res.tableOrientation;
     if (res.duration && res.duration > 0) state.duration = res.duration;
     if (res.players) state.players = res.players;
     if (res.tableRoi) state.roi = res.tableRoi;
@@ -459,9 +529,16 @@
     state.shots = res.shots || [];
     state.scoreEvents = res.scoreEvents || [];
     state.scoreTimeline = res.scoreTimeline || [];
+    state.bounceEvents = res.bounceEvents || [];
+    state.bounceSummary = res.bounceSummary || {
+      total: state.bounceEvents.length,
+      short: state.bounceEvents.filter((b) => b.isShort).length,
+      long: state.bounceEvents.filter((b) => !b.isShort).length
+    };
     state.energySeries = res.energySeries || [];
     state.ballTracks = res.ballTracks || [];
 
+    renderProvenanceBanner();
     updatePerspectiveUI();
     syncStageCanvasSizes();
     renderAllAnalytics();
@@ -616,7 +693,9 @@
           sampleFps: state.settings.fps,
           sensitivity: state.settings.sensitivity,
           tableRoi: state.roi,
-          scoreboardRoi: state.scoreboardRoi
+          scoreboardRoi: state.scoreboardRoi,
+          tableOrientation: state.settings.tableOrientation,
+          enableHighFpsTracking: true
         })
       });
       if (!resp.ok) {
@@ -745,6 +824,8 @@
     stopHdLiveScan(false);
     state.mode = 'v1-demo';
     state.analysisMode = 'v1_demo';
+    state.dataProvenance = 'v1_demo';
+    state.tableOrientation = 'vertical_club';
     state.duration = 48.0;
     state.currentTime = 0;
     state.videoName = '固定機位互動示範：右手橫拍對拉實戰 (48s)';
@@ -760,6 +841,8 @@
     const d = buildV1DemoData();
     state.rallies = d.demoRallies;
     state.replays = [];
+    state.bounceEvents = [];
+    state.bounceSummary = { total: 0, short: 0, long: 0 };
     state.scoreEvents = d.demoRallies.map((r, i) => ({
       t: r.end,
       prev_points: [i, 0],
@@ -772,6 +855,7 @@
     state.energySeries = d.energySeries;
     state.ballTracks = d.ballTracks;
 
+    renderProvenanceBanner();
     updatePerspectiveUI();
     syncStageCanvasSizes();
     renderAllAnalytics();
@@ -827,7 +911,7 @@
         state.uploadedVideoId = upData.videoId;
       }
 
-      setProgressUI(true, 10, '啟動後端計分板 RapidOCR + 6 訊號重播過濾引擎...');
+      setProgressUI(true, 10, '啟動後端計分板 OCR + 重播過濾 + 25fps 球體彈跳追蹤引擎...');
       const anResp = await fetch('/api/analyze/video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -835,11 +919,13 @@
           videoId: state.uploadedVideoId,
           tableRoi: state.roi,
           scoreboardRoi: state.scoreboardRoi,
+          tableOrientation: state.settings.tableOrientation,
           sensitivity: state.settings.sensitivity,
           ballColor: state.settings.ballColor,
           sampleFps: state.settings.fps,
           maxDuration: 240,
-          enableOcr: true
+          enableOcr: true,
+          enableHighFpsTracking: true
         })
       });
       if (!anResp.ok) throw new Error('啟動分析任務失敗');
@@ -1238,29 +1324,88 @@
 
     // For YouTube mode, only draw calibration boxes if calibrating (don't block YouTube controls)
     const showFullOverlay = state.mode !== 'youtube' || state.editTarget !== null;
+    const orient = getResolvedOrientation();
 
     if (showFullOverlay) {
-      // 1. Table ROI & Grid
+      // 1. Table ROI & Orientation-Accurate Short/Long Grid
       const rx = state.roi.x * w, ry = state.roi.y * h, rw = state.roi.w * w, rh = state.roi.h * h;
       if (state.settings.showGrid || state.editTarget === 'table') {
         ctx.save();
-        ctx.strokeStyle = state.editTarget === 'table' ? '#fbbf24' : 'rgba(34,211,238,0.42)';
-        ctx.lineWidth = state.editTarget === 'table' ? 2.5 : 1.2;
+        ctx.strokeStyle = state.editTarget === 'table' ? '#fbbf24' : 'rgba(34,211,238,0.48)';
+        ctx.lineWidth = state.editTarget === 'table' ? 2.5 : 1.3;
         ctx.setLineDash([5, 4]);
         ctx.strokeRect(rx, ry, rw, rh);
         ctx.setLineDash([]);
-        ctx.strokeStyle = 'rgba(34,211,238,0.20)';
-        ctx.lineWidth = 1;
-        for (let c = 1; c <= 2; c++) {
+
+        if (orient === 'horizontal_wtt') {
+          // Vertical Center Net (rx = 0.50)
+          ctx.strokeStyle = 'rgba(248,250,252,0.55)';
+          ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.moveTo(rx + (rw * c) / 3, ry);
-          ctx.lineTo(rx + (rw * c) / 3, ry + rh);
+          ctx.moveTo(rx + rw * 0.5, ry - 4);
+          ctx.lineTo(rx + rw * 0.5, ry + rh + 4);
           ctx.stroke();
+
+          // Short / Long depth dividers (rx = 0.25 & rx = 0.75)
+          ctx.strokeStyle = 'rgba(251,191,36,0.38)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          [0.25, 0.75].forEach((f) => {
+            ctx.beginPath();
+            ctx.moveTo(rx + rw * f, ry);
+            ctx.lineTo(rx + rw * f, ry + rh);
+            ctx.stroke();
+          });
+          ctx.setLineDash([]);
+
+          // Horizontal FH/Mid/BH lane lines
+          ctx.strokeStyle = 'rgba(34,211,238,0.22)';
+          for (let r = 1; r <= 2; r++) {
+            ctx.beginPath();
+            ctx.moveTo(rx, ry + (rh * r) / 3);
+            ctx.lineTo(rx + rw, ry + (rh * r) / 3);
+            ctx.stroke();
+          }
+
+          // Subtle zone cues along top border
+          ctx.fillStyle = 'rgba(226,232,240,0.72)';
+          ctx.font = '600 9px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          const lblY = Math.max(12, ry - 5);
+          ctx.fillText('長球', rx + rw * 0.125, lblY);
+          ctx.fillStyle = 'rgba(34,211,238,0.85)';
+          ctx.fillText('短球', rx + rw * 0.375, lblY);
+          ctx.fillText('短球', rx + rw * 0.625, lblY);
+          ctx.fillStyle = 'rgba(226,232,240,0.72)';
+          ctx.fillText('長球', rx + rw * 0.875, lblY);
+        } else {
+          // Vertical behind-table: Horizontal center net (ry = 0.50) + Short/Long dividers (ry = 0.25, 0.75)
+          ctx.strokeStyle = 'rgba(248,250,252,0.55)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(rx - 4, ry + rh * 0.5);
+          ctx.lineTo(rx + rw + 4, ry + rh * 0.5);
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(251,191,36,0.38)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          [0.25, 0.75].forEach((f) => {
+            ctx.beginPath();
+            ctx.moveTo(rx, ry + rh * f);
+            ctx.lineTo(rx + rw, ry + rh * f);
+            ctx.stroke();
+          });
+          ctx.setLineDash([]);
+
+          ctx.strokeStyle = 'rgba(34,211,238,0.22)';
+          for (let c = 1; c <= 2; c++) {
+            ctx.beginPath();
+            ctx.moveTo(rx + (rw * c) / 3, ry);
+            ctx.lineTo(rx + (rw * c) / 3, ry + rh);
+            ctx.stroke();
+          }
         }
-        ctx.beginPath();
-        ctx.moveTo(rx, ry + rh * 0.5);
-        ctx.lineTo(rx + rw, ry + rh * 0.5);
-        ctx.stroke();
         ctx.restore();
       }
 
@@ -1282,29 +1427,58 @@
         ctx.restore();
       }
 
-      // 3. Ball Trajectory & Current Ball Marker
-      const recent = state.ballTracks.filter((b) => b.t <= t && b.t >= t - 1.1);
+      // 3. Ball Trajectory & Real 25fps Table Bounce Rings
+      const recent = state.ballTracks.filter((b) => b.t <= t && b.t >= t - 1.0);
       if (state.settings.showTrajectory && recent.length > 1) {
         ctx.save();
         for (let i = 1; i < recent.length; i++) {
           const p0 = recent[i - 1], p1 = recent[i];
-          const alpha = Math.max(0.1, 1 - (t - p1.t) / 1.1);
+          if (p1.t - p0.t > 0.25) continue;
+          const alpha = Math.max(0.1, 1 - (t - p1.t) / 1.0);
           ctx.beginPath();
           ctx.moveTo(p0.x * w, p0.y * h);
           ctx.lineTo(p1.x * w, p1.y * h);
           ctx.strokeStyle = `rgba(34,211,238,${alpha * 0.9})`;
-          ctx.lineWidth = 2 + alpha * 2.2;
+          ctx.lineWidth = 1.8 + alpha * 2.0;
           ctx.stroke();
         }
         ctx.restore();
       }
 
+      // Highlight real detected table bounces (Cyan = Short Ball 短球, Amber = Long Ball 長球)
+      const recentBounces = (state.bounceEvents || []).filter((b) => b.t <= t && b.t >= t - 1.5);
+      if (state.settings.showTrajectory && recentBounces.length) {
+        ctx.save();
+        recentBounces.forEach((b) => {
+          const age = Math.max(0, t - b.t);
+          const alpha = Math.max(0.15, 1 - age / 1.5);
+          const bx = b.x * w, by = b.y * h;
+          const ringColor = b.isShort ? `rgba(34,211,238,${alpha})` : `rgba(251,191,36,${alpha})`;
+          ctx.beginPath();
+          ctx.arc(bx, by, 7 + age * 8, 0, Math.PI * 2);
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = ringColor;
+          ctx.fill();
+          if (state.settings.showLabels && age < 0.95) {
+            const bTag = `${b.isShort ? '短' : '長'}·${b.zone}`;
+            ctx.font = '700 10px Inter, Noto Sans TC, sans-serif';
+            ctx.fillStyle = b.isShort ? '#67e8f9' : '#fde68a';
+            ctx.fillText(bTag, bx + 9, by + 4);
+          }
+        });
+        ctx.restore();
+      }
+
       const curPt = recent[recent.length - 1];
-      if (curPt && Math.abs(t - curPt.t) < 0.35) {
+      if (curPt && Math.abs(t - curPt.t) < 0.28) {
         const cx = curPt.x * w, cy = curPt.y * h;
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 5.2, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.shadowColor = '#22d3ee';
         ctx.shadowBlur = 12;
@@ -1312,7 +1486,7 @@
         ctx.restore();
 
         if (state.settings.showLabels) {
-          const tag = `${curPt.zone} · ${Math.round(curPt.speed)} km/h`;
+          const tag = `${curPt.zone} · ${Math.round(curPt.speed || 0)} km/h`;
           ctx.save();
           ctx.font = '600 11px Inter, sans-serif';
           const tw = ctx.measureText(tag).width + 12;
@@ -1347,12 +1521,17 @@
 
     // 5. Update Telemetry HUD
     const activeRally = state.rallies.find((r) => t >= r.start && t <= r.end);
-    const recentPt = state.ballTracks.findLast ? state.ballTracks.findLast((b) => b.t <= t && t - b.t < 0.4) : null;
+    const recentPt = state.ballTracks.findLast ? state.ballTracks.findLast((b) => b.t <= t && t - b.t < 0.35) : null;
     if (activeRally) {
       const prog = (t - activeRally.start) / Math.max(0.2, activeRally.end - activeRally.start);
-      const curStroke = Math.min(activeRally.strokes, Math.max(1, Math.ceil(prog * activeRally.strokes)));
-      el.hudSpeed.textContent = `${recentPt ? Math.round(recentPt.speed) : activeRally.peakSpeed} km/h`;
-      el.hudStrokes.textContent = `${curStroke} / ${activeRally.strokes} 板`;
+      if (activeRally.strokes != null) {
+        const curStroke = Math.min(activeRally.strokes, Math.max(1, Math.ceil(prog * activeRally.strokes)));
+        el.hudStrokes.textContent = `${curStroke} / ${activeRally.strokes} 板`;
+      } else {
+        el.hudStrokes.textContent = '需 HD 實測';
+      }
+      const dispSpd = recentPt ? Math.round(recentPt.speed || 0) : (activeRally.peakSpeed != null ? activeRally.peakSpeed : null);
+      el.hudSpeed.textContent = dispSpd != null ? `${dispSpd} km/h` : '--';
       const pm = PHASE_META[getEffectivePhase(activeRally)] || PHASE_META.rally;
       el.hudPhasePill.textContent = `回合 #${activeRally.id} · ${pm.label}`;
       el.hudPhasePill.style.color = pm.color;
@@ -1475,30 +1654,38 @@
   function computeMetrics() {
     const rallies = state.rallies;
     const total = rallies.length;
-    const totalStrokes = rallies.reduce((s, r) => s + r.strokes, 0);
-    const avgStrokes = total ? totalStrokes / total : 0;
-    const peakSpeed = total ? Math.max(...rallies.map((r) => r.peakSpeed)) : 0;
-    const avgSpeed = total ? Math.round(rallies.reduce((s, r) => s + r.avgSpeed, 0) / total) : 0;
+    const measuredStrokeRallies = rallies.filter((r) => r.strokes != null);
+    const avgStrokes = measuredStrokeRallies.length
+      ? measuredStrokeRallies.reduce((s, r) => s + r.strokes, 0) / measuredStrokeRallies.length
+      : null;
+
+    const measuredPeakSpeeds = rallies.filter((r) => r.peakSpeed != null).map((r) => r.peakSpeed);
+    const measuredAvgSpeeds = rallies.filter((r) => r.avgSpeed != null).map((r) => r.avgSpeed);
+    const peakSpeed = measuredPeakSpeeds.length ? Math.max(...measuredPeakSpeeds) : null;
+    const avgSpeed = measuredAvgSpeeds.length
+      ? Math.round(measuredAvgSpeeds.reduce((s, v) => s + v, 0) / measuredAvgSpeeds.length)
+      : null;
 
     const wins = rallies.filter((r) => getEffectiveOutcome(r) === 'win').length;
     const losses = rallies.filter((r) => getEffectiveOutcome(r) === 'loss').length;
     const decided = wins + losses;
     const winRate = decided ? Math.round((wins / decided) * 100) : 0;
 
+    const measuredTotal = measuredStrokeRallies.length;
     const calcPhase = (phaseKey) => {
       const list = rallies.filter((r) => getEffectivePhase(r) === phaseKey);
       const pDecided = list.filter((r) => ['win', 'loss'].includes(getEffectiveOutcome(r)));
       const pWins = list.filter((r) => getEffectiveOutcome(r) === 'win').length;
       return {
         count: list.length,
-        useRate: total ? Math.round((list.length / total) * 100) : 0,
+        useRate: measuredTotal ? Math.round((list.length / measuredTotal) * 100) : 0,
         winRate: pDecided.length ? Math.round((pWins / pDecided.length) * 100) : 0,
         decided: pDecided.length
       };
     };
 
     return {
-      total, avgStrokes, peakSpeed, avgSpeed, wins, losses, decided, winRate,
+      total, measuredTotal, avgStrokes, peakSpeed, avgSpeed, wins, losses, decided, winRate,
       replaysCount: state.replays.length,
       phases: { serve: calcPhase('serve'), receive: calcPhase('receive'), rally: calcPhase('rally') }
     };
@@ -1510,12 +1697,12 @@
     // KPI Cards
     el.kpiRallies.textContent = m.total;
     el.kpiReplaysFiltered.textContent = `過濾 ${m.replaysCount} 重播`;
-    el.kpiPeakSpeed.textContent = m.peakSpeed;
-    el.kpiAvgSpeed.textContent = m.avgSpeed;
+    el.kpiPeakSpeed.textContent = m.peakSpeed != null ? m.peakSpeed : '--';
+    el.kpiAvgSpeed.textContent = m.avgSpeed != null ? m.avgSpeed : '--';
     el.kpiWinRate.textContent = m.decided ? `${m.winRate}%` : '--';
     el.kpiWinLoss.textContent = `${m.wins}勝 ${m.losses}負`;
     el.kpiMainCam.textContent = `${Math.round((state.mainCamCoverage || 0) * 100)}%`;
-    el.kpiAvgStrokes.textContent = m.avgStrokes.toFixed(1);
+    el.kpiAvgStrokes.textContent = m.avgStrokes != null ? m.avgStrokes.toFixed(1) : '--';
     el.badgeRallyCount.textContent = m.total;
     el.badgeReplayCount.textContent = m.replaysCount;
 
@@ -1524,19 +1711,19 @@
 
     // 3-Phase Cards
     const setGrade = (node, win, target, decided) => {
-      if (!decided) { node.textContent = '待標記'; return; }
+      if (!decided) { node.textContent = state.dataProvenance === 'prescan_camera_only' ? '需 HD 實測' : '待標記'; return; }
       node.textContent = win >= target ? '優秀達標' : win >= target - 12 ? '接近標準' : '重點加強';
     };
     el.p1Win.textContent = m.phases.serve.decided ? `${m.phases.serve.winRate}%` : '--';
-    el.p1Use.textContent = `${m.phases.serve.useRate}%`;
+    el.p1Use.textContent = m.measuredTotal ? `${m.phases.serve.useRate}%` : '--';
     setGrade(el.p1Grade, m.phases.serve.winRate, 65, m.phases.serve.decided);
 
     el.p2Win.textContent = m.phases.receive.decided ? `${m.phases.receive.winRate}%` : '--';
-    el.p2Use.textContent = `${m.phases.receive.useRate}%`;
+    el.p2Use.textContent = m.measuredTotal ? `${m.phases.receive.useRate}%` : '--';
     setGrade(el.p2Grade, m.phases.receive.winRate, 50, m.phases.receive.decided);
 
     el.p3Win.textContent = m.phases.rally.decided ? `${m.phases.rally.winRate}%` : '--';
-    el.p3Use.textContent = `${m.phases.rally.useRate}%`;
+    el.p3Use.textContent = m.measuredTotal ? `${m.phases.rally.useRate}%` : '--';
     setGrade(el.p3Grade, m.phases.rally.winRate, 50, m.phases.rally.decided);
 
     renderThreePhaseChart(m);
@@ -1560,6 +1747,8 @@
       const width = Math.max(1.2, ((r.end - r.start) / state.duration) * 100);
       const pm = PHASE_META[getEffectivePhase(r)] || PHASE_META.rally;
       const out = getEffectiveOutcome(r);
+      const strokeTxt = r.strokes != null ? `${r.strokes}板` : '未測板數';
+      const zoneTxt = r.zone || '未測落點';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.style.left = `${left}%`;
@@ -1567,12 +1756,12 @@
       btn.style.backgroundColor = pm.bg;
       btn.style.borderColor = pm.color;
       btn.className = 'absolute top-1 bottom-1 rounded border text-[9px] font-mono text-white/95 hover:brightness-125 transition overflow-hidden cursor-pointer';
-      btn.title = `回合 #${r.id} (${formatTime(r.start)}) · ${r.scoreLabel || ''} · ${pm.label} · ${r.strokes}板`;
+      btn.title = `回合 #${r.id} (${formatTime(r.start)}) · ${r.scoreLabel || ''} · ${pm.label} · ${strokeTxt}`;
       btn.innerHTML = `<span>${r.id}</span>${out === 'win' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-emerald-400"></span>' : out === 'loss' ? '<span class="absolute bottom-0 inset-x-0 h-0.5 bg-rose-500"></span>' : ''}`;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         jumpToTime(r.start);
-        el.timelineInfo.textContent = `實戰回合 #${r.id}｜${r.scoreLabel ? r.scoreLabel + ' · ' : ''}${pm.label} · ${r.strokes}板 · ${r.zone}`;
+        el.timelineInfo.textContent = `實戰回合 #${r.id}｜${r.scoreLabel ? r.scoreLabel + ' · ' : ''}${pm.label} · ${strokeTxt} · ${zoneTxt}`;
       });
       el.timelineMarkers.appendChild(btn);
     });
@@ -1669,17 +1858,32 @@
       });
     }
     if (m.phases.rally.decided > 0) {
+      const stTxt = m.avgStrokes != null ? `平均 ${m.avgStrokes.toFixed(1)} 板/回合` : '未測板數';
+      const spTxt = m.peakSpeed != null ? `實測最高球速 ${m.peakSpeed} km/h` : '未測球速';
       items.push({
         color: 'border-emerald-500/35 bg-emerald-500/10',
         title: `${shortPlayerName(activePlayer)} — 相持段 (${m.phases.rally.winRate}%)`,
-        desc: `相持段佔比 ${m.phases.rally.useRate}%（平均 ${m.avgStrokes.toFixed(1)} 板/回合，估算最高球速 ${m.peakSpeed} km/h）。${m.phases.rally.winRate >= 50 ? '多板相持厚度佳，變線壓迫具優勢。' : '相持轉線還原待強化，可增加中路追身落點打亂對手節奏。'}`
+        desc: `相持段佔比 ${m.phases.rally.useRate}%（${stTxt}，${spTxt}）。${m.phases.rally.winRate >= 50 ? '多板相持厚度佳，變線壓迫具優勢。' : '相持轉線還原待強化，可增加中路追身落點打亂對手節奏。'}`
+      });
+    }
+    if (state.bounceSummary && state.bounceSummary.total > 0) {
+      const bs = state.bounceSummary;
+      const shortPct = Math.round((bs.short / bs.total) * 100);
+      items.push({
+        color: 'border-cyan-500/35 bg-cyan-500/10',
+        title: `25fps 球體著台實測：${bs.short} 次短球 (${shortPct}%) / ${bs.long} 次長球 (${100 - shortPct}%)`,
+        desc: shortPct >= 35
+          ? '本場台內短球（擺短/控短）與長球銜接比例均衡，可於「落點熱區」分頁檢視 6 區實際著台分布。'
+          : '本場以長球底線相持為主，可搭配更多網前擺短與劈長變化調動對手前後站位。'
       });
     }
     if (!m.decided) {
       items.push({
-        color: 'border-slate-700 bg-slate-900',
-        title: 'YouTube 多機位預掃描已完成 — 可解鎖自動比數 OCR',
-        desc: `已偵測 ${m.total} 個主機位實戰段並排除 ${m.replaysCount} 段重播。點擊上方「啟動 HD 畫面同步 OCR 掃描」可自動讀出轉播計分板比數與得失分，或直接於「回合清單」手動標記！`
+        color: 'border-amber-500/35 bg-amber-500/10',
+        title: state.dataProvenance === 'prescan_camera_only'
+          ? '3 秒快掃僅實測鏡頭與重播 — 點擊「HD 下載深度分析」解鎖 25fps 實測'
+          : '已完成鏡頭分析 — 可標記得失分檢視三段勝率',
+        desc: `已識別 ${m.total} 個主機位實戰段並排除 ${m.replaysCount} 段重播。為確保數據真實，快掃模式不虛構球速、板數與短長球；請點選「HD 下載深度分析 (OCR)」下載高畫質影片進行 25fps 球體彈跳追蹤與計分板讀分！`
       });
     }
 
@@ -1813,6 +2017,7 @@
     ctx.lineWidth = 2;
     ctx.strokeRect(pad, pad, tw, th);
 
+    // Bottom edge = Net side (短球側)
     ctx.strokeStyle = 'rgba(226,232,240,0.85)';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -1820,23 +2025,57 @@
     ctx.lineTo(pad + tw + 6, pad + th);
     ctx.stroke();
 
+    // Prefer real 25fps per-bounce landings when available; fall back to non-null rally zones
+    const filteredBounces = [];
+    filtered.forEach((r) => {
+      if (Array.isArray(r.bounces) && r.bounces.length) {
+        r.bounces.forEach((b) => filteredBounces.push(b));
+      }
+    });
+    const useRealBounces = filteredBounces.length > 0;
+
     const counts = {};
     ZONES.forEach((z) => { counts[z] = 0; });
-    filtered.forEach((r) => { if (counts[r.zone] !== undefined) counts[r.zone]++; });
-    const maxCount = Math.max(1, ...Object.values(counts));
+    let totalCounted = 0;
+    if (useRealBounces) {
+      filteredBounces.forEach((b) => {
+        if (counts[b.zone] !== undefined) { counts[b.zone]++; totalCounted++; }
+      });
+    } else {
+      filtered.forEach((r) => {
+        if (r.zone && counts[r.zone] !== undefined) { counts[r.zone]++; totalCounted++; }
+      });
+    }
+
+    const shortTotal = (counts['正手短'] || 0) + (counts['中路短'] || 0) + (counts['反手短'] || 0);
+    const longTotal = (counts['正手長'] || 0) + (counts['中路長'] || 0) + (counts['反手長'] || 0);
+    if (el.heatmapBounceSummary) {
+      if (totalCounted === 0) {
+        el.heatmapBounceSummary.innerHTML = '<span class="text-amber-300">尚未有 25fps 實測落點（3 秒快掃不虛構落點，請按「HD 下載」實測）</span>';
+      } else {
+        const sPct = Math.round((shortTotal / totalCounted) * 100);
+        const lPct = 100 - sPct;
+        const srcTag = useRealBounces ? '25fps 著台實測' : '回合落點統計';
+        el.heatmapBounceSummary.innerHTML = `
+          <span class="text-slate-400">${srcTag} (${totalCounted} 球)</span>
+          <span class="font-mono"><span class="text-cyan-300 font-bold">短球 ${shortTotal} (${sPct}%)</span> · <span class="text-amber-300 font-bold">長球 ${longTotal} (${lPct}%)</span></span>
+        `;
+      }
+    }
 
     const layout = [
       { zone: '反手長', col: 0, row: 0 }, { zone: '中路長', col: 1, row: 0 }, { zone: '正手長', col: 2, row: 0 },
       { zone: '反手短', col: 0, row: 1 }, { zone: '中路短', col: 1, row: 1 }, { zone: '正手短', col: 2, row: 1 }
     ];
     const cellW = tw / 3, cellH = th / 2;
+    const maxCount = Math.max(1, ...Object.values(counts));
 
     layout.forEach(({ zone, col, row }) => {
       const cx = pad + col * cellW, cy = pad + row * cellH;
       const cnt = counts[zone];
       const ratio = cnt / maxCount;
       if (cnt > 0) {
-        const alpha = 0.18 + ratio * 0.62;
+        const alpha = 0.20 + ratio * 0.60;
         ctx.fillStyle = ratio > 0.65 ? `rgba(244,63,94,${alpha})` : ratio > 0.35 ? `rgba(251,191,36,${alpha})` : `rgba(34,211,238,${alpha})`;
         ctx.fillRect(cx + 2, cy + 2, cellW - 4, cellH - 4);
       }
@@ -1849,9 +2088,24 @@
       ctx.fillText(zone, cx + cellW / 2, cy + cellH / 2 - 6);
       ctx.fillStyle = cnt > 0 ? '#ffffff' : '#94a3b8';
       ctx.font = '700 15px ui-monospace, monospace';
-      const pct = filtered.length ? Math.round((cnt / filtered.length) * 100) : 0;
-      ctx.fillText(`${cnt} (${pct}%)`, cx + cellW / 2, cy + cellH / 2 + 16);
+      const pct = totalCounted ? Math.round((cnt / totalCounted) * 100) : 0;
+      ctx.fillText(totalCounted ? `${cnt} (${pct}%)` : '--', cx + cellW / 2, cy + cellH / 2 + 16);
     });
+
+    if (totalCounted === 0 && state.dataProvenance === 'prescan_camera_only') {
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+      ctx.fillRect(pad + 6, pad + th * 0.28, tw - 12, th * 0.44);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(pad + 6, pad + th * 0.28, tw - 12, th * 0.44);
+      ctx.fillStyle = '#fde68a';
+      ctx.font = '700 12px Inter, Noto Sans TC, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('3 秒快掃不虛構落點', w / 2, h / 2 - 8);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '500 11px Inter, Noto Sans TC, sans-serif';
+      ctx.fillText('請按「HD 下載深度分析」啟動 25fps 實測', w / 2, h / 2 + 14);
+    }
   }
 
   function renderEnergyChart() {
@@ -1859,30 +2113,35 @@
     if (state.charts.energy) state.charts.energy.destroy();
     const step = Math.max(1, Math.ceil(state.energySeries.length / 120));
     const sampled = state.energySeries.filter((_, i) => i % step === 0);
+    const hasSpeed = sampled.some((d) => d.speed != null && d.speed > 0);
+
+    const datasets = [
+      {
+        label: state.mode === 'youtube' ? '實戰動態 / YouTube 重看熱度' : '動作動態能量',
+        data: sampled.map((d) => d.energy),
+        borderColor: '#22d3ee',
+        backgroundColor: 'rgba(34,211,238,0.14)',
+        fill: true,
+        tension: 0.3,
+        pointRadius: 0
+      }
+    ];
+    if (hasSpeed) {
+      datasets.push({
+        label: state.dataProvenance === 'hd_25fps_ball_tracking' ? '25fps 實測球速 (km/h)' : '球速 (km/h)',
+        data: sampled.map((d) => d.speed),
+        borderColor: '#fbbf24',
+        borderWidth: 1.5,
+        tension: 0.3,
+        pointRadius: 0
+      });
+    }
 
     state.charts.energy = new Chart(ctx, {
       type: 'line',
       data: {
         labels: sampled.map((d) => `${d.t.toFixed(1)}s`),
-        datasets: [
-          {
-            label: state.mode === 'youtube' ? '實戰動態 / 重看熱度' : '動作動態能量',
-            data: sampled.map((d) => d.energy),
-            borderColor: '#22d3ee',
-            backgroundColor: 'rgba(34,211,238,0.14)',
-            fill: true,
-            tension: 0.3,
-            pointRadius: 0
-          },
-          {
-            label: '估算球速 (km/h)',
-            data: sampled.map((d) => d.speed),
-            borderColor: '#fbbf24',
-            borderWidth: 1.5,
-            tension: 0.3,
-            pointRadius: 0
-          }
-        ]
+        datasets
       },
       options: {
         responsive: true,
@@ -1905,6 +2164,7 @@
     if (state.charts.strokes) state.charts.strokes.destroy();
     const buckets = [0, 0, 0, 0];
     state.rallies.forEach((r) => {
+      if (r.strokes == null) return;
       if (r.strokes <= 2) buckets[0]++;
       else if (r.strokes <= 4) buckets[1]++;
       else if (r.strokes <= 6) buckets[2]++;
@@ -1945,6 +2205,12 @@
     el.rallyTableBody.innerHTML = rows.map((r) => {
       const effPhase = getEffectivePhase(r);
       const effOut = getEffectiveOutcome(r);
+      const strokeSpeedHtml = (r.strokes != null && r.peakSpeed != null)
+        ? `${r.strokes}板 · <span class="text-amber-300">${r.peakSpeed}</span> km/h`
+        : '<span class="text-slate-500">需 HD 25fps 實測</span>';
+      const bouncePill = (r.bounces && r.bounces.length)
+        ? `<span class="ml-1 text-[10px] font-mono text-slate-400">(<span class="text-cyan-300">${r.shortBounces || 0}短</span>/<span class="text-amber-300">${r.longBounces || 0}長</span>)</span>`
+        : '';
       return `
         <tr class="hover:bg-slate-800/40 transition" data-id="${r.id}">
           <td class="px-3 py-2 font-mono text-slate-400">#${r.id}</td>
@@ -1954,18 +2220,20 @@
             </button>
           </td>
           <td class="px-3 py-2 font-mono text-[11px] text-amber-300 whitespace-nowrap">${escapeHtml(r.scoreLabel || '--')}</td>
-          <td class="px-3 py-2 font-mono text-slate-200 whitespace-nowrap">${r.strokes}板 · <span class="text-amber-300">${r.peakSpeed}</span> km/h</td>
+          <td class="px-3 py-2 font-mono text-slate-200 whitespace-nowrap">${strokeSpeedHtml}</td>
           <td class="px-3 py-2">
             <select class="rally-phase-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+              ${effPhase === 'unmeasured' ? '<option value="unmeasured" selected>未實測 (待HD)</option>' : ''}
               <option value="serve" ${effPhase === 'serve' ? 'selected' : ''}>發球搶攻段</option>
               <option value="receive" ${effPhase === 'receive' ? 'selected' : ''}>接發球搶攻段</option>
               <option value="rally" ${effPhase === 'rally' ? 'selected' : ''}>相持段</option>
             </select>
           </td>
-          <td class="px-3 py-2">
+          <td class="px-3 py-2 whitespace-nowrap">
             <select class="rally-zone-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
+              ${!r.zone ? '<option value="" selected>未實測</option>' : ''}
               ${ZONES.map((z) => `<option value="${z}" ${r.zone === z ? 'selected' : ''}>${z}</option>`).join('')}
-            </select>
+            </select>${bouncePill}
           </td>
           <td class="px-3 py-2">
             <select class="rally-skill-sel rounded bg-slate-950 border border-slate-700 px-1.5 py-1 text-xs text-slate-200" data-id="${r.id}">
@@ -1996,27 +2264,41 @@
     const activePlayer = state.perspective === 'A' ? state.players.A : state.players.B;
     const oppPlayer = state.perspective === 'A' ? state.players.B : state.players.A;
     const styleText = el.selectStyle.options[el.selectStyle.selectedIndex]?.text || '';
+    const bs = state.bounceSummary || { total: 0, short: 0, long: 0 };
+    const provLabel = state.dataProvenance === 'hd_25fps_ball_tracking'
+      ? `25fps 真實球體彈跳實測（著台 ${bs.total} 次：${bs.short} 短球 / ${bs.long} 長球）`
+      : state.dataProvenance === 'prescan_camera_only'
+        ? 'YouTube 3 秒快掃（僅實測鏡頭與重播；球速/板數/短長球需執行 HD 下載實測）'
+        : state.dataProvenance === 'v1_demo'
+          ? '固定機位示範資料'
+          : 'HD 視覺分析';
+    const strokesSummary = m.avgStrokes != null ? `平均 ${m.avgStrokes.toFixed(1)} 板/回合` : '板數未實測';
+    const speedSummary = m.peakSpeed != null ? `最高球速 ${m.peakSpeed} km/h` : '球速未實測';
     const lines = [
-      `# SpinLab Pro 2.0 — 桌球多視角 AI 自動分析與賽後檢討報告`,
+      `# SpinLab Pro 2.1 — 桌球多視角 AI 自動分析與賽後檢討報告`,
       `- **賽事影片**：${state.videoName}${state.youtubeUrl ? ` (${state.youtubeUrl})` : ''}`,
+      `- **數據來源透明度**：${provLabel}`,
       `- **對陣選手 (OCR / 賽事識別)**：${state.players.A} vs ${state.players.B}`,
       `- **統計分析視角**：**${activePlayer}**（對手：${oppPlayer}）`,
       `- **打法設定**：${styleText}`,
       `- **AI 多機位與重播過濾**：主轉播機位覆蓋率 ${Math.round((state.mainCamCoverage || 0) * 100)}%，共識別 **${m.total}** 個實戰回合，自動過濾排除 **${m.replaysCount}** 段慢動作重播`,
-      `- **綜合戰績**：${m.wins} 得分 / ${m.losses} 失分（得分率 ${m.decided ? m.winRate + '%' : '待標記'}，平均 ${m.avgStrokes.toFixed(1)} 板/回合，最高球速 ${m.peakSpeed} km/h）`,
+      `- **綜合戰績**：${m.wins} 得分 / ${m.losses} 失分（得分率 ${m.decided ? m.winRate + '%' : '待標記'}，${strokesSummary}，${speedSummary}）`,
       ``,
       `## 三段式技術統計（${shortPlayerName(activePlayer)} 視角）`,
       `| 技術階段 | 回合數 | 使用率 | 得分率 | 參考標準 |`,
       `| :--- | :---: | :---: | :---: | :---: |`,
-      `| 發球搶攻段 (1、3板) | ${m.phases.serve.count} | ${m.phases.serve.useRate}% | ${m.phases.serve.decided ? m.phases.serve.winRate + '%' : '--'} | ≥ 65% |`,
-      `| 接發球搶攻段 (2、4板) | ${m.phases.receive.count} | ${m.phases.receive.useRate}% | ${m.phases.receive.decided ? m.phases.receive.winRate + '%' : '--'} | ≥ 50% |`,
-      `| 相持段 (5板及以上) | ${m.phases.rally.count} | ${m.phases.rally.useRate}% | ${m.phases.rally.decided ? m.phases.rally.winRate + '%' : '--'} | ≥ 50% |`,
+      `| 發球搶攻段 (1、3板) | ${m.phases.serve.count} | ${m.measuredTotal ? m.phases.serve.useRate + '%' : '--'} | ${m.phases.serve.decided ? m.phases.serve.winRate + '%' : '--'} | ≥ 65% |`,
+      `| 接發球搶攻段 (2、4板) | ${m.phases.receive.count} | ${m.measuredTotal ? m.phases.receive.useRate + '%' : '--'} | ${m.phases.receive.decided ? m.phases.receive.winRate + '%' : '--'} | ≥ 50% |`,
+      `| 相持段 (5板及以上) | ${m.phases.rally.count} | ${m.measuredTotal ? m.phases.rally.useRate + '%' : '--'} | ${m.phases.rally.decided ? m.phases.rally.winRate + '%' : '--'} | ≥ 50% |`,
       ``,
       `## 實戰關鍵回合紀錄（已自動排除重播）`,
       ...state.rallies.map((r) => {
         const effOut = getEffectiveOutcome(r);
         const res = effOut === 'win' ? '得分' : effOut === 'loss' ? '失分' : '未標記';
-        return `- [${formatTime(r.start)}] 回合 #${r.id}｜${r.scoreLabel || '未讀分'}｜${PHASE_META[getEffectivePhase(r)].label}｜${r.strokes}板 (${r.peakSpeed} km/h)｜${r.zone}｜${r.skill}｜**${res}** — ${r.note || ''}`;
+        const pm = PHASE_META[getEffectivePhase(r)] || PHASE_META.unmeasured;
+        const stSpd = (r.strokes != null && r.peakSpeed != null) ? `${r.strokes}板 (${r.peakSpeed} km/h)` : '需HD實測';
+        const bInfo = (r.bounces && r.bounces.length) ? ` [${r.shortBounces || 0}短/${r.longBounces || 0}長]` : '';
+        return `- [${formatTime(r.start)}] 回合 #${r.id}｜${r.scoreLabel || '未讀分'}｜${pm.label}｜${stSpd}｜${r.zone || '未測落點'}${bInfo}｜${r.skill}｜**${res}** — ${r.note || ''}`;
       }),
       ...(state.replays.length ? [
         ``,
@@ -2142,21 +2424,29 @@
   }
 
   function exportCSV() {
-    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '板數', '最高球速(km/h)', '三段分類', '落點', '技術', '得失分', '鏡頭視角', '備註'];
+    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '板數', '最高球速(km/h)', '三段分類', '落點', '短球次數', '長球次數', '技術', '得失分', '數據來源', '鏡頭視角', '備註'];
     const rows = state.rallies.map((r) => [
-      r.id, r.start, r.end, `"${r.scoreLabel || ''}"`, r.server === 'A' ? state.players.A : state.players.B,
-      r.strokes, r.peakSpeed, PHASE_META[getEffectivePhase(r)].label, r.zone, r.skill,
+      r.id, r.start, r.end, `"${r.scoreLabel || ''}"`,
+      r.server === 'A' ? state.players.A : r.server === 'B' ? state.players.B : '',
+      r.strokes != null ? r.strokes : '',
+      r.peakSpeed != null ? r.peakSpeed : '',
+      (PHASE_META[getEffectivePhase(r)] || PHASE_META.unmeasured).label,
+      r.zone || '',
+      r.shortBounces || 0,
+      r.longBounces || 0,
+      r.skill || '',
       getEffectiveOutcome(r) === 'win' ? '得分' : getEffectiveOutcome(r) === 'loss' ? '失分' : '未標記',
+      `"${r.dataSource || state.dataProvenance || ''}"`,
       `"${r.cameraAngle || '主轉播機位'}"`,
       `"${(r.note || '').replace(/"/g, '""')}"`
     ]);
     const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    downloadFile('spinlab_pro_v2_analysis.csv', csv, 'text/csv;charset=utf-8;');
-    showToast('已下載 CSV 數據表（含 OCR 比數與鏡頭分類）', 'success');
+    downloadFile('spinlab_pro_v21_analysis.csv', csv, 'text/csv;charset=utf-8;');
+    showToast('已下載 CSV 數據表（含 OCR 比數、短/長球實測與數據來源）', 'success');
   }
 
   function exportMarkdown() {
-    downloadFile('spinlab_pro_v2_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
+    downloadFile('spinlab_pro_v21_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
     showToast('已下載 Markdown 賽後檢討報告', 'success');
   }
 
@@ -2333,6 +2623,19 @@
     window.addEventListener('pointerup', () => { state.roiDragStart = null; });
 
     // Settings Controls
+    if (el.selectTableOrientation) {
+      el.selectTableOrientation.addEventListener('change', () => {
+        state.settings.tableOrientation = el.selectTableOrientation.value;
+        renderProvenanceBanner();
+        renderCurrentFrame();
+        showToast('已更新球桌拍攝視角座標，點擊「執行 AI 分析」套用至實測落點', 'info');
+      });
+    }
+    if (el.btnProvenanceUpgradeHd) {
+      el.btnProvenanceUpgradeHd.addEventListener('click', () => {
+        if (state.youtubeUrl) downloadAndAnalyzeYouTubeMatch(state.youtubeUrl, false);
+      });
+    }
     el.selectEngine.addEventListener('change', () => { state.settings.engine = el.selectEngine.value; });
     el.selectStyle.addEventListener('change', () => { state.settings.style = el.selectStyle.value; generateReportText(computeMetrics()); });
     el.selectBallColor.addEventListener('change', () => { state.settings.ballColor = el.selectBallColor.value; });

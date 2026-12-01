@@ -100,7 +100,7 @@ def run_self_test() -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 2.0 Frozen Self-Test ===")
+        log("=== SpinLab Pro 2.1 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -112,7 +112,17 @@ def run_self_test() -> int:
         # 2. Verify OpenCV + RapidOCR bundled ONNX models work cleanly
         import cv2
         import numpy as np
+        from analyzer import map_point_to_zone
         from scoreboard_ocr import get_ocr_engine
+
+        # Verify horizontal WTT & vertical club Short/Long mapping
+        wtt_roi = {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
+        assert "短" in map_point_to_zone(0.54, 0.52, wtt_roi, "horizontal_wtt")
+        assert "長" in map_point_to_zone(0.62, 0.52, wtt_roi, "horizontal_wtt")
+        club_roi = {"x": 0.20, "y": 0.20, "w": 0.60, "h": 0.60}
+        assert "短" in map_point_to_zone(0.50, 0.44, club_roi, "vertical_club")
+        assert "長" in map_point_to_zone(0.50, 0.26, club_roi, "vertical_club")
+        log("Short/Long orientation mapping verified (horizontal_wtt & vertical_club).")
 
         mock = np.zeros((100, 420, 3), dtype=np.uint8)
         mock[:] = (22, 24, 30)
@@ -140,11 +150,12 @@ def run_self_test() -> int:
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
+        assert health.get("version") == "2.1.0"
         assert health.get("ffmpegAvailable") is True
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 2.0" in html, "Frontend HTML missing expected title!"
+            assert "SpinLab Pro 2.1" in html, "Frontend HTML missing expected title!"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/wtt/catalog", timeout=5.0) as r:
             cat = json.loads(r.read().decode("utf-8"))
             assert cat.get("count", 0) >= 15, f"Expected >=15 curated WTT matches, got {cat.get('count')}"
@@ -167,7 +178,7 @@ def run_self_test() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 2.0 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 2.1 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--browser", action="store_true", help="Launch in system web browser instead of native window")
     parser.add_argument("--port", type=int, default=8765, help="Preferred localhost port")
@@ -187,7 +198,7 @@ def main() -> int:
             import webview
 
             window = webview.create_window(
-                title="SpinLab Pro 2.0 — AI 多視角桌球與 WTT 轉播自動分析系統",
+                title="SpinLab Pro 2.1 — AI 多視角桌球與 25fps 球體彈跳分析系統",
                 url=url,
                 width=1440,
                 height=920,

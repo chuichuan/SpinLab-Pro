@@ -22,13 +22,34 @@ import numpy as np
 
 # Scripted broadcast timeline (48 seconds total, 24 fps)
 # Types: 'live_rally', 'pause_after_point', 'wipe', 'replay_hidden_hud', 'replay_badge', 'closeup'
+# Each live_rally specifies per-stroke target bounces in normalized table coords (rx in 0..1, ry in 0..1):
+#   - Horizontal WTT table spans x: 0.34..0.66, y: 0.41..0.63, center net at rx = 0.50
+#   - Short balls bounce near the net (|rx - 0.50| < 0.25, e.g., rx in 0.36..0.44 or 0.56..0.64)
+#   - Long balls bounce near baselines (|rx - 0.50| >= 0.25, e.g., rx in 0.08..0.20 or 0.80..0.92)
 TIMELINE_SCRIPT: List[Dict] = [
-    # Rally 1: 6-5 -> 7-5 (Wang Chuqin serves & wins 3rd-ball attack)
-    {"start": 0.0, "end": 3.2, "type": "live_rally", "games": (2, 1), "pts": (6, 5), "server": "A", "strokes": 3, "target_x": 0.68, "target_y": 0.42},
+    # Rally 1: 6-5 -> 7-5 (Wang serves short to middle, Lin pushes short, Wang attacks deep BH corner -> 3 strokes)
+    {
+        "start": 0.0, "end": 3.2, "type": "live_rally", "games": (2, 1), "pts": (6, 5), "server": "A", "strokes": 3,
+        "shot_plan": [
+            {"from_side": "L", "bounce_rx": 0.61, "bounce_ry": 0.50, "arc": 0.11},  # 中路短 (serve short)
+            {"from_side": "R", "bounce_rx": 0.39, "bounce_ry": 0.78, "arc": 0.10},  # 正手短 (push short)
+            {"from_side": "L", "bounce_rx": 0.87, "bounce_ry": 0.82, "arc": 0.09},  # 反手長 (3rd-ball attack)
+        ],
+    },
     {"start": 3.2, "end": 5.2, "type": "pause_after_point", "games": (2, 1), "pts": (7, 5), "server": "A"},
 
-    # Rally 2: 7-5 -> 7-6 (Lin Yun-Ju receives & wins 6-stroke backhand rally)
-    {"start": 5.2, "end": 9.4, "type": "live_rally", "games": (2, 1), "pts": (7, 5), "server": "A", "strokes": 6, "target_x": 0.34, "target_y": 0.40},
+    # Rally 2: 7-5 -> 7-6 (Lin receives short backhand & wins 6-stroke rally mixing short & long)
+    {
+        "start": 5.2, "end": 9.4, "type": "live_rally", "games": (2, 1), "pts": (7, 5), "server": "A", "strokes": 6,
+        "shot_plan": [
+            {"from_side": "L", "bounce_rx": 0.62, "bounce_ry": 0.78, "arc": 0.11},  # 反手短
+            {"from_side": "R", "bounce_rx": 0.15, "bounce_ry": 0.22, "arc": 0.12},  # 反手長 (Chiquita deep)
+            {"from_side": "L", "bounce_rx": 0.86, "bounce_ry": 0.50, "arc": 0.10},  # 中路長
+            {"from_side": "R", "bounce_rx": 0.14, "bounce_ry": 0.78, "arc": 0.11},  # 正手長
+            {"from_side": "L", "bounce_rx": 0.84, "bounce_ry": 0.22, "arc": 0.10},  # 正手長
+            {"from_side": "R", "bounce_rx": 0.16, "bounce_ry": 0.20, "arc": 0.09},  # 反手長 (winner)
+        ],
+    },
     {"start": 9.4, "end": 11.2, "type": "pause_after_point", "games": (2, 1), "pts": (7, 6), "server": "B"},
 
     # WTT Wipe + SLOW-MO REPLAY #1 (Diagonal low angle, Scoreboard HIDDEN!) -> AI MUST FILTER!
@@ -39,16 +60,43 @@ TIMELINE_SCRIPT: List[Dict] = [
     # Player close-up reaction
     {"start": 16.2, "end": 18.2, "type": "closeup", "games": (2, 1), "pts": (7, 6), "server": "B", "player": "B"},
 
-    # Rally 3: 7-6 -> 8-6 (Lin serves, Wang wins 4th-ball receive counter)
-    {"start": 18.2, "end": 21.4, "type": "live_rally", "games": (2, 1), "pts": (7, 6), "server": "B", "strokes": 4, "target_x": 0.50, "target_y": 0.48},
+    # Rally 3: 7-6 -> 8-6 (Short-game battle! Lin serves short, Wang drops short x2 & wins short middle -> 4 strokes)
+    {
+        "start": 18.2, "end": 21.4, "type": "live_rally", "games": (2, 1), "pts": (7, 6), "server": "B", "strokes": 4,
+        "shot_plan": [
+            {"from_side": "R", "bounce_rx": 0.38, "bounce_ry": 0.76, "arc": 0.11},  # 正手短 (serve short)
+            {"from_side": "L", "bounce_rx": 0.60, "bounce_ry": 0.22, "arc": 0.10},  # 正手短 (drop short)
+            {"from_side": "R", "bounce_rx": 0.40, "bounce_ry": 0.50, "arc": 0.10},  # 中路短 (push short)
+            {"from_side": "L", "bounce_rx": 0.62, "bounce_ry": 0.50, "arc": 0.09},  # 中路短 (flick winner)
+        ],
+    },
     {"start": 21.4, "end": 23.2, "type": "pause_after_point", "games": (2, 1), "pts": (8, 6), "server": "B"},
 
-    # Rally 4: 8-6 -> 8-7 (Lin serves & wins 3rd-ball Chikita flick)
-    {"start": 23.2, "end": 26.2, "type": "live_rally", "games": (2, 1), "pts": (8, 6), "server": "B", "strokes": 3, "target_x": 0.32, "target_y": 0.50},
+    # Rally 4: 8-6 -> 8-7 (Short serve + short drop + sharp short flick -> 3 strokes)
+    {
+        "start": 23.2, "end": 26.2, "type": "live_rally", "games": (2, 1), "pts": (8, 6), "server": "B", "strokes": 3,
+        "shot_plan": [
+            {"from_side": "R", "bounce_rx": 0.38, "bounce_ry": 0.22, "arc": 0.11},  # 反手短
+            {"from_side": "L", "bounce_rx": 0.62, "bounce_ry": 0.78, "arc": 0.10},  # 反手短
+            {"from_side": "R", "bounce_rx": 0.36, "bounce_ry": 0.78, "arc": 0.09},  # 正手短 (winner)
+        ],
+    },
     {"start": 26.2, "end": 28.0, "type": "pause_after_point", "games": (2, 1), "pts": (8, 7), "server": "A"},
 
-    # Rally 5: 8-7 -> 9-7 (Epic 8-stroke forehand topspin rally, Wang wins)
-    {"start": 28.0, "end": 33.0, "type": "live_rally", "games": (2, 1), "pts": (8, 7), "server": "A", "strokes": 8, "target_x": 0.70, "target_y": 0.38},
+    # Rally 5: 8-7 -> 9-7 (Epic 8-stroke deep topspin rally, Wang wins)
+    {
+        "start": 28.0, "end": 33.0, "type": "live_rally", "games": (2, 1), "pts": (8, 7), "server": "A", "strokes": 8,
+        "shot_plan": [
+            {"from_side": "L", "bounce_rx": 0.60, "bounce_ry": 0.50, "arc": 0.11},  # 中路短 (serve)
+            {"from_side": "R", "bounce_rx": 0.14, "bounce_ry": 0.80, "arc": 0.11},  # 正手長 (deep push)
+            {"from_side": "L", "bounce_rx": 0.88, "bounce_ry": 0.20, "arc": 0.12},  # 正手長 (loop)
+            {"from_side": "R", "bounce_rx": 0.12, "bounce_ry": 0.20, "arc": 0.11},  # 反手長 (counter)
+            {"from_side": "L", "bounce_rx": 0.88, "bounce_ry": 0.80, "arc": 0.12},  # 反手長
+            {"from_side": "R", "bounce_rx": 0.14, "bounce_ry": 0.50, "arc": 0.11},  # 中路長
+            {"from_side": "L", "bounce_rx": 0.86, "bounce_ry": 0.22, "arc": 0.12},  # 正手長
+            {"from_side": "R", "bounce_rx": 0.15, "bounce_ry": 0.78, "arc": 0.11},  # 正手長
+        ],
+    },
     {"start": 33.0, "end": 34.8, "type": "pause_after_point", "games": (2, 1), "pts": (9, 7), "server": "A"},
 
     # WTT Wipe + SLOW-MO REPLAY #2 (Diagonal angle, frozen scoreboard + REPLAY badge!) -> AI MUST FILTER!
@@ -56,8 +104,17 @@ TIMELINE_SCRIPT: List[Dict] = [
     {"start": 35.3, "end": 39.5, "type": "replay_badge", "games": (2, 1), "pts": (9, 7), "server": "A"},
     {"start": 39.5, "end": 40.0, "type": "wipe", "games": (2, 1), "pts": (9, 7), "server": "A"},
 
-    # Rally 6: 9-7 -> 10-7 (Game point rally! Wang wins)
-    {"start": 40.0, "end": 43.2, "type": "live_rally", "games": (2, 1), "pts": (9, 7), "server": "A", "strokes": 5, "target_x": 0.52, "target_y": 0.41},
+    # Rally 6: 9-7 -> 10-7 (Game point rally! Fast long serve + 5-stroke exchange, Wang wins)
+    {
+        "start": 40.0, "end": 43.2, "type": "live_rally", "games": (2, 1), "pts": (9, 7), "server": "A", "strokes": 5,
+        "shot_plan": [
+            {"from_side": "L", "bounce_rx": 0.86, "bounce_ry": 0.50, "arc": 0.10},  # 中路長 (fast long serve)
+            {"from_side": "R", "bounce_rx": 0.16, "bounce_ry": 0.22, "arc": 0.11},  # 反手長
+            {"from_side": "L", "bounce_rx": 0.85, "bounce_ry": 0.78, "arc": 0.11},  # 反手長
+            {"from_side": "R", "bounce_rx": 0.38, "bounce_ry": 0.76, "arc": 0.10},  # 正手短 (touch block)
+            {"from_side": "L", "bounce_rx": 0.88, "bounce_ry": 0.22, "arc": 0.11},  # 正手長 (kill)
+        ],
+    },
     {"start": 43.2, "end": 45.2, "type": "pause_after_point", "games": (2, 1), "pts": (10, 7), "server": "B"},
 
     # Close-up ending
@@ -171,15 +228,68 @@ def _draw_main_broadcast_scene(img: np.ndarray, t: float, seg: Dict) -> None:
     cv2.rectangle(img, (rx - 18, ry - 15), (rx + 18, ry + 42), (145, 36, 178), -1)
     cv2.circle(img, (rx, ry - 32), 14, (175, 198, 224), -1)
 
-    # High-speed white 40+ ball bouncing cleanly inside table ROI during live rallies
+    # High-speed white 40+ ball with genuine 2-phase parabolic flight & table bounces (both short & long!)
     if is_live:
-        prog = (t - seg["start"]) / max(0.2, seg["end"] - seg["start"])
-        strokes = seg.get("strokes", 4)
-        cycle = (prog * strokes) % 2.0
-        p = cycle if cycle < 1.0 else (2.0 - cycle)
-        bx = int(w * (0.29 + 0.42 * p))
-        arc = abs(math.sin(p * math.pi))
-        by = int(h * (0.52 - 0.14 * arc + 0.04 * math.sin(prog * 11.0)))
+        prog = max(0.0, min(0.9999, (t - seg["start"]) / max(0.2, seg["end"] - seg["start"])))
+        plan = seg.get("shot_plan") or []
+        n_strokes = len(plan) if plan else max(1, seg.get("strokes", 4))
+        s_float = prog * n_strokes
+        s_idx = min(n_strokes - 1, int(s_float))
+        u = s_float - s_idx  # 0.0 .. 1.0 within current stroke
+
+        tw_px = float(tx1 - tx0)
+        th_px = float(ty1 - ty0)
+
+        def _shot_end_rx(shot: Dict) -> float:
+            brx = float(shot["bounce_rx"])
+            is_short = abs(brx - 0.5) < 0.25
+            if shot["from_side"] == "L":
+                return min(1.08, brx + (0.16 if is_short else 0.18))
+            return max(-0.08, brx - (0.16 if is_short else 0.18))
+
+        if plan:
+            cur_shot = plan[s_idx]
+            if s_idx == 0:
+                start_rx = -0.05 if cur_shot["from_side"] == "L" else 1.05
+                start_ry = 0.50
+                h_start = 0.055 * h
+            else:
+                prev_shot = plan[s_idx - 1]
+                start_rx = _shot_end_rx(prev_shot)
+                start_ry = float(prev_shot["bounce_ry"])
+                h_start = 0.068 * h
+
+            bounce_rx = float(cur_shot["bounce_rx"])
+            bounce_ry = float(cur_shot["bounce_ry"])
+            end_rx = _shot_end_rx(cur_shot)
+            end_ry = bounce_ry
+            arc_h = float(cur_shot.get("arc", 0.10)) * h
+            h_end = 0.068 * h
+
+            u_bounce = 0.62
+            if u <= u_bounce:
+                q = u / u_bounce
+                cur_rx = start_rx + (bounce_rx - start_rx) * q
+                cur_ry = start_ry + (bounce_ry - start_ry) * q
+                ball_height = h_start * (1.0 - q) + 4.0 * arc_h * q * (1.0 - q)
+            else:
+                r = (u - u_bounce) / (1.0 - u_bounce)
+                cur_rx = bounce_rx + (end_rx - bounce_rx) * r
+                cur_ry = bounce_ry + (end_ry - bounce_ry) * r
+                ball_height = h_end * math.sin(r * math.pi * 0.58) + 0.028 * h * r * (1.0 - r)
+
+            bx = int(round(tx0 + cur_rx * tw_px))
+            ground_y = int(round(ty0 + cur_ry * th_px))
+            by = int(round(ground_y - ball_height))
+            # Subtle dark shadow on table surface when ball is over the table
+            if 0.0 <= cur_rx <= 1.0 and 0.0 <= cur_ry <= 1.0:
+                cv2.ellipse(img, (bx, ground_y), (6, 3), 0, 0, 360, (24, 26, 30), -1)
+        else:
+            cycle = (prog * n_strokes) % 2.0
+            p = cycle if cycle < 1.0 else (2.0 - cycle)
+            bx = int(w * (0.29 + 0.42 * p))
+            by = int(h * (0.52 - 0.14 * abs(math.sin(p * math.pi))))
+
         cv2.circle(img, (bx, by), 7, (255, 255, 255), -1)
         cv2.circle(img, (bx, by), 9, (220, 245, 255), 1)
 

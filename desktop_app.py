@@ -450,6 +450,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 def _close_after_ready():
                     ok = UI_READY_EVENT.wait(timeout=15.0)
                     log(f"Live Windows WebView2 GUI UI_READY={ok} | info={UI_READY_INFO}")
+                    time.sleep(0.35)
                     try:
                         test_win.destroy()
                     except Exception:
@@ -465,6 +466,14 @@ def run_self_test(gui_test: bool = False) -> int:
 
         server.should_exit = True
         log("=== ALL SPINLAB PRO 3.1.0 SELF-TESTS PASSED! ===")
+        if sys.platform == "win32" and gui_test:
+            # Flush streams and exit cleanly before pythonnet/WinForms CLR finalizer teardown race (0xE0434352)
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
+            os._exit(0)
         return 0
     except Exception as exc:
         import traceback
@@ -505,6 +514,7 @@ def main() -> int:
         return 0
 
     fallback_to_browser = False
+    used_webview = False
     try:
         wv_profile = _prepare_windows_webview2_env()
         import webview
@@ -520,6 +530,7 @@ def main() -> int:
                 fallback_to_browser = True
 
         if use_webview:
+            used_webview = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
                 title="SpinLab Pro 3.1 — 一鍵完整實測・純球桌對決快看・骨架球軌與分析記憶庫",
@@ -557,6 +568,13 @@ def main() -> int:
         _launch_browser_app_mode(url, server_thread)
 
     server.should_exit = True
+    if sys.platform == "win32" and used_webview:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(0)
     return 0
 
 

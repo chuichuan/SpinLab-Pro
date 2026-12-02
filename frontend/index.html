@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpinLab Pro 3.1 — 一鍵完整實測・純球桌對決快看・骨架球軌與分析記憶庫</title>
-  <meta name="description" content="移除虛擬示範，專注真實比賽一鍵完整分析：背景分析完成通知、只看正中球桌對決快看、RTMO-s 雙人骨架/手拍/25fps球軌、一鍵匯出匯入與 YouTube 網址自動記憶載入。" />
+  <title>SpinLab Pro 3.1.1 — 整場無上限完整實測・純球桌對決快看・骨架球軌與分析記憶庫</title>
+  <meta name="description" content="整場 30-90+ 分鐘無上限一鍵完整分析：背景分析完成通知、只看正中球桌對決快看、RTMO-s 雙人骨架/手拍/25fps球軌、一鍵匯出匯入與 YouTube 網址自動記憶載入。" />
   <script src="/static/vendor/tailwindcss.min.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
   <script src="/static/vendor/lucide.min.js"></script>
@@ -30,7 +30,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- Top Broadcast Studio Header (Clean v3.1 Real-Analysis Only) -->
+  <!-- Top Broadcast Studio Header (Clean v3.1.1 Full-Match Real-Analysis Only) -->
   <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/92 backdrop-blur-md">
     <div class="max-w-[1480px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -39,13 +39,13 @@
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.1</h1>
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.1.1</h1>
             <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-              待命 · 貼上網址或上傳影片即一鍵分析
+              待命 · 貼上網址或上傳影片即整場分析
             </span>
           </div>
-          <p class="text-[11px] text-slate-400 truncate">一鍵完整實測分析（完成通知）· 只看正中球桌對決快看 · 雙人骨架球軌 · 一鍵匯出/匯入與 YouTube 網址記憶</p>
+          <p class="text-[11px] text-slate-400 truncate">整場無上限一鍵實測（完成通知）· 只看正中球桌對決快看 · 雙人骨架球軌 · 一鍵匯出/匯入與 YouTube 網址記憶</p>
         </div>
       </div>
 
@@ -534,6 +534,16 @@
                 </select>
               </div>
             </div>
+          </div>
+
+          <!-- v3.1.1 Full-Match Unlimited Duration Selector -->
+          <div class="pt-0.5">
+            <label for="select-max-duration" class="block text-[11px] text-slate-400 mb-1">分析時長範圍（預設整場無上限，支援半小時以上完整比賽）</label>
+            <select id="select-max-duration" class="w-full rounded-lg bg-slate-950 border border-emerald-500/40 text-xs text-emerald-200 px-2.5 py-1.5 focus:outline-none focus:border-emerald-400">
+              <option value="0" selected>整場完整分析（不限時長・支援 30–90+ 分鐘全場）</option>
+              <option value="600">僅分析前 10 分鐘（快速試跑）</option>
+              <option value="1800">僅分析前 30 分鐘</option>
+            </select>
           </div>
 
           <!-- v3.0 Pro AI Engine Toggles -->

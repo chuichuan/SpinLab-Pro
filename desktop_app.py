@@ -225,7 +225,7 @@ def run_self_test(gui_test: bool = False) -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 3.1.0 Frozen Self-Test ===")
+        log("=== SpinLab Pro 3.1.1 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -242,15 +242,21 @@ def run_self_test(gui_test: bool = False) -> int:
         import numpy as np
         from analyzer import map_point_to_zone
         from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
-        from main import UI_READY_EVENT, UI_READY_INFO
+        from main import AnalyzeVideoRequest, UI_READY_EVENT, UI_READY_INFO, YouTubeDownloadAnalyzeRequest
         from pose_racket_tracker import get_hand_detector, get_model_status, get_pose_detector
         from scoreboard_ocr import get_ocr_engine
         from video_cutter import (
+            _ffmpeg_concat_segments,
             compute_categorized_segments,
             compute_fixed_table_segments,
             map_clean_to_raw_time,
             map_raw_to_clean_time,
         )
+
+        # Verify unlimited full-match duration defaults (0.0 = entire 30-90+ minute match, never capped at 6 min!)
+        assert YouTubeDownloadAnalyzeRequest(url="https://youtu.be/dQw4w9WgXcQ").maxDuration == 0.0
+        assert AnalyzeVideoRequest(videoId="sample").maxDuration == 0.0
+        log("Unlimited full-match maxDuration=0.0 API defaults verified.")
 
         # Verify horizontal WTT & vertical club Short/Long mapping
         wtt_roi = {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
@@ -279,7 +285,7 @@ def run_self_test(gui_test: bool = False) -> int:
         hand_boxes = hand_det.detect(blank_frame[:160, :160])
         log(f"ONNX inference smoke test passed (pose_boxes={len(boxes)}, hand_boxes={len(hand_boxes)}).")
 
-        # 4. Verify 6-Category Multi-Angle Video Cutter segment math & bidirectional time mapping
+        # 4. Verify 6-Category Multi-Angle Video Cutter segment math, bidirectional mapping & chunked fast-seek concat
         sample_shots = [
             {"start": 0.0, "end": 8.0, "angle": "main_broadcast", "cutCategory": "fixed_table"},
             {"start": 8.0, "end": 10.5, "angle": "serve_eye_level", "cutCategory": "serve_eye_level"},
@@ -305,7 +311,34 @@ def run_self_test(gui_test: bool = False) -> int:
         )
         for req_cat in ("fixed_table", "serve_eye_level", "oblique_side", "replay_slowmo", "camera_pan", "closeup_reaction"):
             assert len(cat_segs.get(req_cat) or []) >= 1, f"Missing category segments for {req_cat}"
-        log("6-Category Video Cutter segment mapping verified (all 6 categories active).")
+
+        # Smoke-test fast-seek chunked FFmpeg concat path (used for 30-90+ min matches)
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="spinlab_chunk_test_") as td:
+            src_mp4 = Path(td) / "src.mp4"
+            out_mp4 = Path(td) / "out.mp4"
+            subprocess.run(
+                [
+                    ffmpeg_path, "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=navy:s=320x180:d=2.0:r=25",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    str(src_mp4),
+                ],
+                check=True,
+                timeout=30,
+            )
+            _ffmpeg_concat_segments(
+                ffmpeg_path,
+                str(src_mp4),
+                [{"rawStart": 0.0, "rawEnd": 0.7}, {"rawStart": 1.0, "rawEnd": 1.8}],
+                out_mp4,
+                has_audio=False,
+                raw_duration=2400.0,
+                force_chunked=True,
+            )
+            assert out_mp4.exists() and out_mp4.stat().st_size > 1000, "Chunked FFmpeg concat output invalid!"
+        log("6-Category Video Cutter + Long-Match Fast-Seek Chunked Concat verified.")
 
         # 5. Verify Tactical Analytics & AI Coaching Engine
         sample_rallies = [
@@ -346,16 +379,17 @@ def run_self_test(gui_test: bool = False) -> int:
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "3.1.0"
+        assert health.get("version") == "3.1.1"
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 3.1" in html, "Frontend HTML missing expected v3.1 title!"
+            assert "SpinLab Pro 3.1.1" in html, "Frontend HTML missing expected v3.1.1 title!"
+            assert "select-max-duration" in html, "Frontend HTML missing full-match duration selector!"
             assert "/static/vendor/tailwindcss.min.js" in html, "Local offline Tailwind bundle missing!"
-            assert "btn-load-wtt-demo" not in html, "Virtual demo button must be removed in v3.1!"
+            assert "btn-load-wtt-demo" not in html, "Virtual demo button must be removed in v3.1+!"
         for vfile in ("tailwindcss.min.js", "chart.umd.min.js", "lucide.min.js"):
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/vendor/{vfile}", timeout=5.0) as r:
                 assert r.status == 200 and len(r.read()) > 50_000, f"Vendor asset {vfile} failed!"
@@ -440,7 +474,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 UI_READY_INFO.clear()
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 test_win = webview.create_window(
-                    title="SpinLab Pro 3.1 GUI Render Smoke Test",
+                    title="SpinLab Pro 3.1.1 GUI Render Smoke Test",
                     url=f"http://127.0.0.1:{port}/",
                     width=1280,
                     height=800,
@@ -465,7 +499,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 3.1.0 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 3.1.1 SELF-TESTS PASSED! ===")
         if sys.platform == "win32" and gui_test:
             # Flush streams and exit cleanly before pythonnet/WinForms CLR finalizer teardown race (0xE0434352)
             try:
@@ -483,7 +517,7 @@ def run_self_test(gui_test: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 3.1 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 3.1.1 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
     parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
@@ -494,7 +528,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test(gui_test=args.gui_test)
 
-    _log_startup("=== SpinLab Pro 3.1.0 Desktop Startup ===")
+    _log_startup("=== SpinLab Pro 3.1.1 Desktop Startup ===")
     if args.disable_gpu:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
@@ -533,7 +567,7 @@ def main() -> int:
             used_webview = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 3.1 — 一鍵完整實測・純球桌對決快看・骨架球軌與分析記憶庫",
+                title="SpinLab Pro 3.1.1 — 整場無上限完整實測・純球桌對決快看・骨架球軌與分析記憶庫",
                 url=url,
                 width=1480,
                 height=940,

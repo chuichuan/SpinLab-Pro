@@ -12,7 +12,7 @@
     rally:      { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' },
     unmeasured: { label: '主機位段 (未測板數)', color: '#94a3b8', bg: 'rgba(148,163,184,0.20)' }
   };
-  const BASE_DOC_TITLE = 'SpinLab Pro 3.1 — 一鍵完整實測・純球桌對決快看・骨架球軌與分析記憶庫';
+  const BASE_DOC_TITLE = 'SpinLab Pro 3.1.1 — 整場無上限完整實測・純球桌對決快看・骨架球軌與分析記憶庫';
 
   const state = {
     mode: 'empty', // 'empty' | 'video' | 'youtube' | 'imported-novideo'
@@ -58,6 +58,7 @@
     settings: {
       tableOrientation: 'auto',
       style: 'lhs-inverted',
+      maxDuration: 0, // 0 = unlimited full match (30-90+ minutes!)
       ballColor: 'auto',
       sensitivity: 65,
       fps: 4,
@@ -243,6 +244,7 @@
     btnCalibrateSb: $('btn-calibrate-sb'),
     selectTableOrientation: $('select-table-orientation'),
     selectStyle: $('select-style'),
+    selectMaxDuration: $('select-max-duration'),
     selectBallColor: $('select-ball-color'),
     inputSensitivity: $('input-sensitivity'),
     valSensitivity: $('val-sensitivity'),
@@ -394,7 +396,7 @@
       stopTitleFlash();
       let tick = 0;
       state.titleFlashTimer = setInterval(() => {
-        document.title = tick % 2 === 0 ? `✅ 分析完成 (${ralliesN}回合) — SpinLab Pro 3.1` : BASE_DOC_TITLE;
+        document.title = tick % 2 === 0 ? `✅ 分析完成 (${ralliesN}回合) — SpinLab Pro 3.1.1` : BASE_DOC_TITLE;
         tick++;
         if (tick >= 24) stopTitleFlash();
       }, 900);
@@ -402,7 +404,7 @@
       // Native desktop / browser notification
       try {
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          const n = new Notification('SpinLab Pro 3.1 — 一鍵完整分析完成！', {
+          const n = new Notification('SpinLab Pro 3.1.1 — 整場完整分析完成！', {
             body: `${titleStr}：辨識 ${ralliesN} 回合、排除 ${replaysN} 重播、骨架 ${poseN} 格、球軌 ${ballN} 點。點擊立即回看純球桌對決！`
           });
           n.onclick = () => {
@@ -416,16 +418,24 @@
 
   function formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) sec = 0;
-    const m = Math.floor(sec / 60);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
     const s = Math.floor(sec % 60);
     const d = Math.floor((sec % 1) * 10);
+    if (h > 0) {
+      return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+    }
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
   }
 
   function formatDurShort(sec) {
     if (!sec) return '';
-    const m = Math.floor(sec / 60);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
     const s = Math.floor(sec % 60);
+    if (h > 0) {
+      return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
     return `${m}:${String(s).padStart(2, '0')}`;
   }
 
@@ -1245,7 +1255,12 @@
         if (el.ytMemoryText) {
           const p = data.project;
           const mp4Tag = p.hasLocalMp4 ? '含本機HD影片＋骨架' : '含全部回合時間點';
-          el.ytMemoryText.textContent = `已記憶「${p.title}」（${p.rallyCount || 0} 回合 · ${p.poseFrames || 0} 骨架格 · ${mp4Tag}），免重算即可秒載！`;
+          const isPartial = p.analyzedEnd && p.duration && p.analyzedEnd < p.duration - 15;
+          if (isPartial) {
+            el.ytMemoryText.textContent = `已記憶「${p.title}」（舊版僅分析前 ${formatDurShort(p.analyzedEnd)} / ${formatDurShort(p.duration)}，共 ${p.rallyCount || 0} 回合 — 按「強制重新分析」可補跑整場！）`;
+          } else {
+            el.ytMemoryText.textContent = `已記憶「${p.title}」（${p.rallyCount || 0} 回合 · ${p.poseFrames || 0} 骨架格 · ${mp4Tag}），免重算即可秒載！`;
+          }
         }
         if (el.ytMemoryPill) el.ytMemoryPill.classList.remove('hidden');
         updateOneClickButtonsUI();
@@ -1495,7 +1510,7 @@
         body: JSON.stringify({
           url: state.youtubeUrl,
           force,
-          maxDuration: 360,
+          maxDuration: state.settings.maxDuration,
           sampleFps: state.settings.fps,
           sensitivity: state.settings.sensitivity,
           tableRoi: state.userCalibratedTable ? state.roi : null,
@@ -1651,7 +1666,7 @@
           sensitivity: state.settings.sensitivity,
           ballColor: state.settings.ballColor,
           sampleFps: state.settings.fps,
-          maxDuration: 360,
+          maxDuration: state.settings.maxDuration,
           enableOcr: true,
           enableHighFpsTracking: true,
           enablePoseTracking: state.settings.enablePose,
@@ -1780,10 +1795,10 @@
     const f1 = tl[lo];
     const f0 = lo > 0 ? tl[lo - 1] : f1;
     const minDist = Math.min(Math.abs(t - f0.t), Math.abs(t - f1.t));
-    if (minDist > 0.65) return;
+    if (minDist > 0.78) return;
 
     const span = f1.t - f0.t;
-    const alpha = (span > 0.005 && span <= 0.85 && t >= f0.t && t <= f1.t) ? (t - f0.t) / span : (Math.abs(t - f0.t) <= Math.abs(t - f1.t) ? 0 : 1);
+    const alpha = (span > 0.005 && span <= 0.98 && t >= f0.t && t <= f1.t) ? (t - f0.t) / span : (Math.abs(t - f0.t) <= Math.abs(t - f1.t) ? 0 : 1);
 
     const palette = {
       A: { bone: '#22d3ee', joint: '#e0f2fe', arm: '#34d399', labelBg: 'rgba(8,47,73,0.86)', name: shortPlayerName(state.players.A) },
@@ -1915,7 +1930,7 @@
         if (trail.length > 1) {
           for (let i = 1; i < trail.length; i++) {
             const aPt = trail[i - 1], bPt = trail[i];
-            if (bPt.t - aPt.t > 0.35) continue;
+            if (bPt.t - aPt.t > 0.60) continue;
             const frac = i / trail.length;
             ctx.beginPath();
             ctx.moveTo(aPt.x, aPt.y);
@@ -4002,6 +4017,15 @@
     if (el.toggleSkeleton) el.toggleSkeleton.addEventListener('change', () => { state.settings.showSkeleton = el.toggleSkeleton.checked; renderCurrentFrame(); });
     if (el.toggleRacket) el.toggleRacket.addEventListener('change', () => { state.settings.showRacket = el.toggleRacket.checked; renderCurrentFrame(); });
     el.selectStyle.addEventListener('change', () => { state.settings.style = el.selectStyle.value; generateReportText(computeMetrics()); });
+    if (el.selectMaxDuration) {
+      el.selectMaxDuration.addEventListener('change', () => {
+        state.settings.maxDuration = Number(el.selectMaxDuration.value) || 0;
+        const msg = state.settings.maxDuration === 0
+          ? '已切換為「整場完整分析（不限時長）」— 支援 30–90+ 分鐘全場分析！'
+          : `已設為僅分析前 ${Math.round(state.settings.maxDuration / 60)} 分鐘（重新分析時套用）`;
+        showToast(msg, 'info');
+      });
+    }
     el.selectBallColor.addEventListener('change', () => { state.settings.ballColor = el.selectBallColor.value; });
     el.inputSensitivity.addEventListener('input', () => { state.settings.sensitivity = Number(el.inputSensitivity.value); el.valSensitivity.textContent = `${state.settings.sensitivity}%`; });
     el.inputFps.addEventListener('input', () => { state.settings.fps = Number(el.inputFps.value); el.valFps.textContent = `${state.settings.fps} fps`; });

@@ -8,6 +8,7 @@ Apache 2.0 HuggingFace Tau-J/RTMPose mirror on first dev run.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import io
 import math
 import os
@@ -520,10 +521,19 @@ def analyze_pose_and_racket_for_rallies(
     total_rally_sec = sum(
         max(0.5, float(r.get("end", 0.0)) - float(r.get("start", 0.0)) + 0.80) for r in rallies
     )
-    eff_target_fps = target_fps
-    if total_rally_sec > 0 and max_pose_frames > 0:
-        eff_target_fps = min(target_fps, max(4.0, max_pose_frames / total_rally_sec))
-    step = max(1, int(round(native_fps / max(3.5, eff_target_fps))))
+    # Full-match adaptive sampling: covers 100% of rallies from minute 0 to minute 90+ smoothly
+    # while keeping frame spacing well inside the frontend's 0.78s interpolation window (zero flicker).
+    if total_rally_sec <= 90.0:
+        eff_target_fps = min(float(target_fps), 5.5)
+    elif total_rally_sec <= 240.0:
+        eff_target_fps = min(float(target_fps), 3.5)
+    elif total_rally_sec <= 500.0:
+        eff_target_fps = min(float(target_fps), 2.5)
+    else:
+        eff_target_fps = min(float(target_fps), 2.0)
+    if max_pose_frames > 0 and total_rally_sec > 0:
+        eff_target_fps = min(eff_target_fps, max(2.0, max_pose_frames / total_rally_sec))
+    step = max(1, int(round(native_fps / max(1.8, eff_target_fps))))
     eff_fps = native_fps / step
 
     # Real-world meters-per-normalized-unit calibration from ITTF table (2.74m x 1.525m)
@@ -575,12 +585,10 @@ def analyze_pose_and_racket_for_rallies(
         end_f = int(round(re * native_fps))
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
 
-        # Check if this rally has main_broadcast frames; if not, don't filter by angle (club/custom camera!)
-        rally_has_main = any(
-            label_types[k] == "main_broadcast"
-            for k, lt in enumerate(label_times)
-            if rs <= lt <= re
-        )
+        # O(log M) check if this rally has main_broadcast frames; if not, don't filter by angle (club/custom camera!)
+        lo_k = bisect_left(label_times, rs)
+        hi_k = bisect_right(label_times, re)
+        rally_has_main = any(label_types[k] == "main_broadcast" for k in range(lo_k, hi_k))
 
         ema_kpts["A"] = None
         ema_kpts["B"] = None
@@ -594,12 +602,14 @@ def analyze_pose_and_racket_for_rallies(
 
         f_no = start_f
         while f_no <= end_f:
-            ok, frame = cap.read()
-            if not ok:
-                break
             if (f_no - start_f) % step != 0:
+                if not cap.grab():
+                    break
                 f_no += 1
                 continue
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
 
             t_sec = round(f_no / native_fps, 3)
             ang = _angle_at(t_sec)

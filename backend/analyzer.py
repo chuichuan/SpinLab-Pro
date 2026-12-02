@@ -12,6 +12,7 @@ Supports three real analysis modes with a single consistent analytics schema:
 from __future__ import annotations
 
 import base64
+from bisect import bisect_left, bisect_right
 import json
 import math
 import os
@@ -684,11 +685,9 @@ def _track_ball_high_fps_for_rallies(
         if total_frames > 0:
             f_end = min(total_frames - 1, f_end)
 
-        rally_has_main = any(
-            fl_list[k].get("angle") == "main_broadcast"
-            for k, lt in enumerate(fl_ts)
-            if win_start <= lt <= win_end
-        )
+        lo_k = bisect_left(fl_ts, win_start)
+        hi_k = bisect_right(fl_ts, win_end)
+        rally_has_main = any(fl_list[k].get("angle") == "main_broadcast" for k in range(lo_k, hi_k))
 
         cap.set(cv2.CAP_PROP_POS_FRAMES, f_start)
         buf_t: List[float] = []
@@ -697,18 +696,22 @@ def _track_ball_high_fps_for_rallies(
 
         cur_f = f_start
         while cur_f <= f_end:
+            if (cur_f - f_start) % stride != 0:
+                if not cap.grab():
+                    break
+                cur_f += 1
+                continue
             ok, fr = cap.read()
             if not ok or fr is None:
                 break
-            if (cur_f - f_start) % stride == 0:
-                ft = round(cur_f / native_fps, 3)
-                ang = _angle_at_time(ft)
-                if ang != "transition_wipe" and (not rally_has_main or ang != "closeup_break"):
-                    small = cv2.resize(fr, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
-                    crop = small[sy0:sy1, sx0:sx1]
-                    buf_t.append(ft)
-                    buf_bgr.append(crop)
-                    buf_gray.append(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))
+            ft = round(cur_f / native_fps, 3)
+            ang = _angle_at_time(ft)
+            if ang != "transition_wipe" and (not rally_has_main or ang != "closeup_break"):
+                small = cv2.resize(fr, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
+                crop = small[sy0:sy1, sx0:sx1]
+                buf_t.append(ft)
+                buf_bgr.append(crop)
+                buf_gray.append(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))
             cur_f += 1
 
         n_frames = len(buf_t)
@@ -1196,6 +1199,14 @@ def _track_ball_high_fps_for_rallies(
     return all_tracks, all_bounces, all_impacts
 
 
+def _fmt_mmss(sec: float) -> str:
+    sec_i = max(0, int(round(sec)))
+    h = sec_i // 3600
+    m = (sec_i % 3600) // 60
+    s = sec_i % 60
+    return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
 def analyze_video_file(
     video_path: str,
     table_roi: Optional[Dict[str, float]] = None,
@@ -1205,7 +1216,7 @@ def analyze_video_file(
     ball_color: str = "auto",
     sample_fps: float = 5.0,
     start_sec: float = 0.0,
-    max_duration: float = 240.0,
+    max_duration: Optional[float] = None,
     hint_player_a: Optional[str] = None,
     hint_player_b: Optional[str] = None,
     enable_scoreboard_ocr: bool = True,
@@ -1218,7 +1229,8 @@ def analyze_video_file(
 ) -> Dict[str, Any]:
     """Run full 2-Pass HD Multi-Angle Broadcast AI analysis on a local MP4/MOV/WebM video file.
 
-    Pass 1 (4-5 fps): RapidOCR scoreboard + Farneback optical flow + 6-signal AI replay filtering.
+    Supports full-length 30-90+ minute matches (max_duration <= 0 or None = entire video).
+    Pass 1 (adaptive 2-5 fps): RapidOCR scoreboard + Farneback optical flow + 6-signal AI replay filtering.
     Pass 2 (25 fps inside verified Live Rallies): 3-frame differencing ball tracking + true bounce
         Short/Long placement + net-crossing stroke count + orientation-calibrated speed.
     """
@@ -1232,16 +1244,31 @@ def analyze_video_file(
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
 
-    eff_start = max(0.0, min(start_sec, max(0.0, video_duration - 1.0)))
-    eff_end = min(video_duration, eff_start + max_duration) if video_duration > 0 else max_duration
-    step_sec = 1.0 / max(2.0, min(12.0, float(sample_fps)))
+    unlimited = (max_duration is None) or (float(max_duration) <= 0.0)
+    eff_start = max(0.0, min(start_sec, max(0.0, video_duration - 1.0))) if video_duration > 0 else max(0.0, start_sec)
+    if video_duration > 0:
+        eff_end = video_duration if unlimited else min(video_duration, eff_start + float(max_duration))
+    else:
+        eff_end = 0.0 if unlimited else (eff_start + float(max_duration))
+
+    eff_span = max(0.0, eff_end - eff_start)
+    req_fps = max(1.5, min(12.0, float(sample_fps)))
+    if eff_span > 1500.0:
+        eff_sample_fps = min(req_fps, 2.0)
+    elif eff_span > 600.0:
+        eff_sample_fps = min(req_fps, 2.5)
+    else:
+        eff_sample_fps = max(2.0, req_fps)
+    step_sec = 1.0 / eff_sample_fps
 
     if progress_cb:
-        progress_cb(4, "Pass 1：正在掃描關鍵影格並自動定位轉播計分板與球桌區域...")
+        dur_hint = f"整場 {_fmt_mmss(eff_end)}" if (unlimited and eff_end > 0) else (_fmt_mmss(eff_end) if eff_end > 0 else "整場影片")
+        progress_cb(4, f"Pass 1（{dur_hint}）：正在掃描關鍵影格並自動定位轉播計分板與球桌區域...")
 
-    # Phase 1: Probe ~14 frames across target range to auto-locate scoreboard & table ROI
+    # Phase 1: Probe ~16 frames evenly across full target range to auto-locate scoreboard & table ROI
     probe_frames = []
-    probe_ts = np.linspace(eff_start, max(eff_start + 0.5, eff_end - 0.5), 14)
+    probe_end = max(eff_start + 0.5, eff_end - 0.5) if eff_end > eff_start else (eff_start + 10.0)
+    probe_ts = np.linspace(eff_start, probe_end, 16)
     for pt in probe_ts:
         cap.set(cv2.CAP_PROP_POS_MSEC, float(pt) * 1000.0)
         ok, fr = cap.read()
@@ -1271,12 +1298,17 @@ def analyze_video_file(
 
     if progress_cb:
         orient_zh = "WTT 橫向左右對打" if resolved_orientation == "horizontal_wtt" else "自拍直向上下對打"
-        progress_cb(10, f"已鎖定計分板 ({sb_roi_name}) 與球桌視角 ({orient_zh})，啟動 Pass 1 OCR + 光流掃描...")
+        progress_cb(10, f"已鎖定計分板 ({sb_roi_name}) 與球桌視角 ({orient_zh})，啟動 Pass 1（{eff_sample_fps:.1f}fps）OCR + 光流掃描...")
 
-    # Phase 2: Sequential frame decode at target sample_fps (much faster than random seeking!)
+    # Phase 2: Sequential frame decode using cap.grab() skip + cap.read() on stride hits (2-3x faster on 30-90m matches!)
     frame_stride = max(1, int(round(native_fps * step_sec)))
     start_frame_idx = int(round(eff_start * native_fps))
-    end_frame_idx = int(round(eff_end * native_fps)) if end_frame_idx_ok(video_duration) else int(max_duration * native_fps)
+    if total_frames > 0 and video_duration > 0:
+        end_frame_idx = min(total_frames - 1, int(round(eff_end * native_fps)))
+    elif not unlimited and eff_end > 0:
+        end_frame_idx = int(round(eff_end * native_fps))
+    else:
+        end_frame_idx = 10**9
 
     cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame_idx)
 
@@ -1297,111 +1329,119 @@ def analyze_video_file(
     last_ocr_res: Optional[Dict[str, Any]] = None
 
     cur_f = start_frame_idx
-    total_target_steps = max(1, (end_frame_idx - start_frame_idx) // frame_stride)
+    total_target_steps = max(1, (min(end_frame_idx, total_frames or end_frame_idx) - start_frame_idx) // frame_stride)
     processed = 0
 
     while cur_f <= end_frame_idx:
+        if (cur_f - start_frame_idx) % frame_stride != 0:
+            if not cap.grab():
+                break
+            cur_f += 1
+            continue
+
         ok, frame = cap.read()
         if not ok or frame is None:
             break
 
-        if (cur_f - start_frame_idx) % frame_stride == 0:
-            t = round(cur_f / native_fps, 2)
-            timestamps.append(t)
+        t = round(cur_f / native_fps, 2)
+        timestamps.append(t)
 
-            # 1. Camera signature
-            sig = extract_frame_signature(frame)
-            frame_sigs.append(sig)
+        # 1. Camera signature
+        sig = extract_frame_signature(frame)
+        frame_sigs.append(sig)
 
-            # 2. Optical flow kinematics
-            if prev_gray_small is not None:
-                flw = compute_optical_flow_kinematics(prev_gray_small, sig["gray_small"])
-            else:
-                flw = {"mad": 0.0, "is_near_dup": 0.0, "global_pan": 0.0, "flow_mean": 0.0, "flow_p95": 0.0, "flow_max": 0.0}
-            flow_stats.append(flw)
-            prev_gray_small = sig["gray_small"]
+        # 2. Optical flow kinematics
+        if prev_gray_small is not None:
+            flw = compute_optical_flow_kinematics(prev_gray_small, sig["gray_small"])
+        else:
+            flw = {"mad": 0.0, "is_near_dup": 0.0, "global_pan": 0.0, "flow_mean": 0.0, "flow_p95": 0.0, "flow_max": 0.0}
+        flow_stats.append(flw)
+        prev_gray_small = sig["gray_small"]
 
-            # 3. Scoreboard HUD presence + smart-gated RapidOCR (checks points digit box change!)
-            hud = measure_scoreboard_hud_presence(frame, sb_roi, ref_template=sb_tpl)
-            sb_changed = True
-            if prev_sb_crop_gray is not None and hud["std_gray"].shape == prev_sb_crop_gray.shape:
-                cur_digits = hud["std_gray"][:, 116:].astype(np.float32)
-                prv_digits = prev_sb_crop_gray[:, 116:].astype(np.float32)
-                sb_diff = float(np.mean(np.abs(cur_digits - prv_digits)))
-                sb_changed = sb_diff > 1.8
-            prev_sb_crop_gray = hud["std_gray"]
+        # 3. Scoreboard HUD presence + smart-gated RapidOCR (checks points digit box change!)
+        hud = measure_scoreboard_hud_presence(frame, sb_roi, ref_template=sb_tpl)
+        sb_changed = True
+        if prev_sb_crop_gray is not None and hud["std_gray"].shape == prev_sb_crop_gray.shape:
+            cur_digits = hud["std_gray"][:, 116:].astype(np.float32)
+            prv_digits = prev_sb_crop_gray[:, 116:].astype(np.float32)
+            sb_diff = float(np.mean(np.abs(cur_digits - prv_digits)))
+            sb_changed = sb_diff > 1.8
+        prev_sb_crop_gray = hud["std_gray"]
 
-            need_ocr = (
-                enable_scoreboard_ocr
-                and hud["score"] >= 0.34
-                and (sb_changed or (t - last_ocr_t) >= 3.5 or last_ocr_res is None)
-            )
-            if need_ocr:
-                ocr_res = read_scoreboard_frame(frame, sb_roi, ref_template=sb_tpl, run_ocr=True)
-                last_ocr_t = t
-                last_ocr_res = ocr_res
-            elif last_ocr_res is not None and hud["present"]:
-                ocr_res = dict(last_ocr_res)
-                ocr_res["hud_present"] = hud["present"]
-                ocr_res["hud_score"] = hud["score"]
-            else:
-                ocr_res = {
-                    "hud_present": hud["present"],
-                    "hud_score": hud["score"],
-                    "player_a": None,
-                    "player_b": None,
-                    "games_a": None,
-                    "games_b": None,
-                    "points_a": None,
-                    "points_b": None,
-                    "server_hint": None,
-                    "explicit_replay_text": False,
-                    "ocr_confidence": 0.0,
-                }
+        need_ocr = (
+            enable_scoreboard_ocr
+            and hud["score"] >= 0.34
+            and (sb_changed or (t - last_ocr_t) >= 3.5 or last_ocr_res is None)
+        )
+        if need_ocr:
+            ocr_res = read_scoreboard_frame(frame, sb_roi, ref_template=sb_tpl, run_ocr=True)
+            last_ocr_t = t
+            last_ocr_res = ocr_res
+        elif last_ocr_res is not None and hud["present"]:
+            ocr_res = dict(last_ocr_res)
+            ocr_res["hud_present"] = hud["present"]
+            ocr_res["hud_score"] = hud["score"]
+        else:
+            ocr_res = {
+                "hud_present": hud["present"],
+                "hud_score": hud["score"],
+                "player_a": None,
+                "player_b": None,
+                "games_a": None,
+                "games_b": None,
+                "points_a": None,
+                "points_b": None,
+                "server_hint": None,
+                "explicit_replay_text": False,
+                "ocr_confidence": 0.0,
+            }
 
-            if enable_scoreboard_ocr and sig["main_court_geom"] < 0.45 and processed % 8 == 0:
-                if detect_replay_banner_ocr(frame):
-                    ocr_res["explicit_replay_text"] = True
-                    explicit_replay_ts.append(t)
-
-            if ocr_res.get("explicit_replay_text"):
+        if enable_scoreboard_ocr and sig["main_court_geom"] < 0.45 and processed % 8 == 0:
+            if detect_replay_banner_ocr(frame):
+                ocr_res["explicit_replay_text"] = True
                 explicit_replay_ts.append(t)
 
-            ocr_obs = dict(ocr_res)
-            ocr_obs["t"] = t
-            ocr_observations.append(ocr_obs)
-            hud_scores.append(float(ocr_res["hud_score"]))
+        if ocr_res.get("explicit_replay_text"):
+            explicit_replay_ts.append(t)
 
-            # 4. Coarse Motion Energy & Pass 1 Ball Hint
-            energy, ball_pt = _detect_ball_and_motion(prev_bgr, frame, roi, sensitivity=sensitivity, ball_color=ball_color)
-            speed_kmh = 0.0
-            if ball_pt is not None:
-                bx, by = ball_pt
-                if prev_ball is not None and (t - prev_ball[0]) <= step_sec * 2.5:
-                    speed_kmh = _calc_ball_speed_kmh(
-                        prev_ball[1], prev_ball[2], prev_ball[0],
-                        bx, by, t, roi, resolved_orientation
-                    )
-                zone = map_point_to_zone(bx, by, roi, resolved_orientation)
-                ball_tracks.append({"t": t, "x": bx, "y": by, "speed": speed_kmh, "zone": zone, "isBounce": False})
-                prev_ball = (t, bx, by)
-            else:
-                prev_ball = None
+        ocr_obs = dict(ocr_res)
+        ocr_obs["t"] = t
+        ocr_observations.append(ocr_obs)
+        hud_scores.append(float(ocr_res["hud_score"]))
 
-            energy_series.append({"t": t, "energy": energy, "speed": speed_kmh})
-            prev_bgr = frame
-
-            processed += 1
-            if progress_cb and (processed % 8 == 0 or processed == total_target_steps):
-                pct = 10 + int(round((processed / max(1, total_target_steps)) * 46))
-                progress_cb(
-                    min(56, pct),
-                    f"Pass 1 視覺解析 {t:.1f}s / {eff_end:.1f}s（計分板 OCR + 光流重播特徵）",
+        # 4. Coarse Motion Energy & Pass 1 Ball Hint
+        energy, ball_pt = _detect_ball_and_motion(prev_bgr, frame, roi, sensitivity=sensitivity, ball_color=ball_color)
+        speed_kmh = 0.0
+        if ball_pt is not None:
+            bx, by = ball_pt
+            if prev_ball is not None and (t - prev_ball[0]) <= step_sec * 2.5:
+                speed_kmh = _calc_ball_speed_kmh(
+                    prev_ball[1], prev_ball[2], prev_ball[0],
+                    bx, by, t, roi, resolved_orientation
                 )
+            zone = map_point_to_zone(bx, by, roi, resolved_orientation)
+            ball_tracks.append({"t": t, "x": bx, "y": by, "speed": speed_kmh, "zone": zone, "isBounce": False})
+            prev_ball = (t, bx, by)
+        else:
+            prev_ball = None
+
+        energy_series.append({"t": t, "energy": energy, "speed": speed_kmh})
+        prev_bgr = frame
+
+        processed += 1
+        if progress_cb and (processed % 10 == 0 or processed == total_target_steps):
+            pct = 10 + int(round((processed / max(1, total_target_steps)) * 46))
+            end_str = _fmt_mmss(eff_end) if eff_end > 0 else _fmt_mmss(t)
+            progress_cb(
+                min(56, pct),
+                f"Pass 1 視覺解析 {_fmt_mmss(t)} / {end_str}（計分板 OCR + 光流重播特徵）",
+            )
 
         cur_f += 1
 
     cap.release()
+    if eff_end <= 0.0 and timestamps:
+        eff_end = timestamps[-1]
 
     if progress_cb:
         progress_cb(60, "正在執行桌球比數狀態機驗證、多機位聚類與 6 訊號 AI 重播過濾...")
@@ -1485,19 +1525,32 @@ def analyze_video_file(
             progress_cb=progress_cb,
         )
         if hf_tracks:
-            # Keep Pass 2A 25fps tracks AND preserve Pass 1 coarse hints for rallies/timestamps with no Pass 2A coverage
+            # O((N+M) log M): Keep Pass 2A 25fps tracks AND preserve Pass 1 coarse hints where Pass 2A has no coverage
+            hf_tracks.sort(key=lambda x: x["t"])
             covered_ts = [b["t"] for b in hf_tracks]
+            n_cov = len(covered_ts)
             merged_tracks = list(hf_tracks)
             for p1b in ball_tracks:
-                if not any(abs(p1b["t"] - ct) <= 0.35 for ct in covered_ts):
+                pt_t = p1b["t"]
+                idx_c = bisect_left(covered_ts, pt_t)
+                near_prev = idx_c > 0 and (pt_t - covered_ts[idx_c - 1]) <= 0.35
+                near_next = idx_c < n_cov and (covered_ts[idx_c] - pt_t) <= 0.35
+                if not (near_prev or near_next):
                     merged_tracks.append(p1b)
             merged_tracks.sort(key=lambda x: x["t"])
             ball_tracks = merged_tracks
             data_provenance = "hd_25fps_ball_tracking"
-            # Refresh energySeries speeds from crisp 25fps ball tracks so charts match measured speed!
+            # O(N log M): Refresh energySeries speeds from crisp 25fps ball tracks so charts match measured speed!
             for pt in energy_series:
-                near = [b["speed"] for b in hf_tracks if abs(b["t"] - pt["t"]) <= 0.25 and b["speed"] > 5]
-                pt["speed"] = round(max(near), 1) if near else 0.0
+                t_q = pt["t"]
+                lo_b = bisect_left(covered_ts, t_q - 0.25)
+                hi_b = bisect_right(covered_ts, t_q + 0.25)
+                max_spd = 0.0
+                for k in range(lo_b, hi_b):
+                    sp = hf_tracks[k]["speed"]
+                    if sp > 5.0 and sp > max_spd:
+                        max_spd = sp
+                pt["speed"] = round(max_spd, 1) if max_spd > 0.0 else 0.0
 
     # Phase 5 (Pass 2B): Multi-Player RTMO-s ONNX Skeleton + RTMDet-Nano-Hand + Racket Blade & Biomechanics
     pose_result: Dict[str, Any] = {
@@ -1517,7 +1570,7 @@ def analyze_video_file(
                 frame_labels=cam_data["frame_labels"],
                 ball_impacts_hint=impact_events,
                 target_fps=6.0,
-                max_pose_frames=220,
+                max_pose_frames=0,
                 progress_cb=progress_cb,
             )
             if pose_result.get("enabled") and pose_result.get("poseTimeline"):
@@ -1782,7 +1835,7 @@ def download_youtube_video(
             last_err = exc
             continue
 
-    raise RuntimeError(f"YouTube 影片下載失敗（{str(last_err)[:140] if last_err else '未產生有效檔案'}），請改用本機影片上傳或「HD 畫面同步掃描」。")
+    raise RuntimeError(f"YouTube 影片下載失敗（{str(last_err)[:140] if last_err else '未產生有效檔案'}），請改用本機影片上傳。")
 
 
 def analyze_youtube_storyboard(
@@ -1806,7 +1859,7 @@ def analyze_youtube_storyboard(
         tile_h = int(sb.get("height") or 90)
         cols = int(sb.get("columns") or 5)
         rows = int(sb.get("rows") or 5)
-        frags = sb["fragments"][:12]  # Cap at 12 sheets (~300 real frames) for crisp 2-3s speed!
+        frags = sb["fragments"][:60]  # Cover full 30-90+ minute matches (each storyboard sheet is ~30KB)
 
         elapsed_t = 0.0
         for f_idx, frag in enumerate(frags):
@@ -1846,7 +1899,7 @@ def analyze_youtube_storyboard(
                 progress_cb(15 + int(45 * (f_idx + 1) / max(1, len(frags))), f"已擷取第 {f_idx + 1}/{len(frags)} 組真實影格進行鏡頭聚類...")
 
     if not frames:
-        raise RuntimeError("此 YouTube 影片尚未提供公開影格圖集，建議改用「HD 畫面同步 AI 掃描」或上傳本機影片。")
+        raise RuntimeError("此 YouTube 影片尚未提供公開影格圖集，請改用上傳本機影片執行完整分析。")
 
     if progress_cb:
         progress_cb(65, "正在自動偵測 WTT 計分板位置、主轉播機位與斜角慢動作重播...")

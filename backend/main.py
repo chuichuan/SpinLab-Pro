@@ -62,7 +62,7 @@ WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
 PROJECTS_INDEX_FILE = ANALYSES_DIR / "projects_index.json"
 PROJECTS_LOCK = threading.Lock()
 
-app = FastAPI(title="SpinLab Pro 3.1 — AI 桌球完整實測・純球桌對決快看・骨架球軌與戰略教練系統", version="3.1.0")
+app = FastAPI(title="SpinLab Pro 3.1.1 — AI 桌球整場完整實測・純球桌對決快看・骨架球軌與戰略教練系統", version="3.1.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -176,6 +176,9 @@ def _save_project_record(
     tmp_res.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp_res, result_file)
 
+    ar = result.get("analyzedRange")
+    analyzed_end = round(float(ar[1]), 1) if isinstance(ar, (list, tuple)) and len(ar) == 2 else round(float(result.get("duration") or 0.0), 1)
+
     entry = {
         "projectId": pid,
         "sourceType": source_type if source_type in ("youtube", "upload", "imported") else ("youtube" if yt_id else "upload"),
@@ -185,6 +188,7 @@ def _save_project_record(
         "title": res_title,
         "players": result.get("players") or {"A": "Player A", "B": "Player B"},
         "duration": round(float(result.get("duration") or 0.0), 2),
+        "analyzedEnd": analyzed_end,
         "rallyCount": len(result.get("rallies") or []),
         "replayCount": len(result.get("replays") or []),
         "poseFrames": len(pose_tl),
@@ -351,7 +355,7 @@ class YouTubeRequest(BaseModel):
 class YouTubeDownloadAnalyzeRequest(BaseModel):
     url: str
     force: bool = False
-    maxDuration: float = 240.0
+    maxDuration: float = 0.0  # 0 = unlimited full match (30-90+ minutes!)
     sampleFps: float = 4.0
     sensitivity: int = 65
     cookiesBrowser: Optional[str] = None
@@ -373,7 +377,7 @@ class AnalyzeVideoRequest(BaseModel):
     ballColor: str = "auto"
     sampleFps: float = 4.0
     startSec: float = 0.0
-    maxDuration: float = 240.0
+    maxDuration: float = 0.0  # 0 = unlimited full match (30-90+ minutes!)
     enableOcr: bool = True
     enableHighFpsTracking: bool = True
     enablePoseTracking: bool = True
@@ -420,7 +424,7 @@ async def notify_ui_ready(request: Request):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro 3.1 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 3.1.1 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
@@ -429,7 +433,7 @@ def health_check():
     ms = get_model_status()
     return {
         "status": "ok",
-        "version": "3.1.0",
+        "version": "3.1.1",
         "desktopFrozen": is_frozen(),
         "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
@@ -438,9 +442,10 @@ def health_check():
         "handModelReady": ms["handModelReady"],
         "dataDir": str(CACHE_DIR),
         "engines": [
+            "Unlimited Full-Match 30-90+ Min Broadcast & Club Analyzer",
             "RapidOCR Broadcast Scoreboard Reader",
             "6-Signal Multi-Angle AI Replay Detector",
-            "FFmpeg 6-Angle Categorized Video Cutter & Pure-Duel Fast Review",
+            "FFmpeg Fast-Seek 6-Angle Categorized Video Cutter & Pure-Duel Fast Review",
             "Pass 2A 25fps Ball + Short/Long Bounce + CVPRW-2025 Spin Physics",
             "Pass 2B RTMO-s ONNX 17-Keypoint Skeleton + RTMDet-Nano-Hand + Racket Blade",
             "AI Strategic & Playstyle Coaching Playbook Engine",
@@ -497,6 +502,20 @@ def api_youtube_prescan(req: YouTubeRequest):
     return {"cached": False, "jobId": jid}
 
 
+def _cached_result_needs_longer_range(cached: Dict[str, Any], req_max_duration: float) -> bool:
+    """Detect older v3.1.0 6-min truncated caches so v3.1.1 full-match requests automatically upgrade them."""
+    dur = float(cached.get("duration") or 0.0)
+    ar = cached.get("analyzedRange")
+    if dur <= 0.0 or not isinstance(ar, (list, tuple)) or len(ar) != 2:
+        return False
+    analyzed_end = float(ar[1])
+    if analyzed_end >= dur - 15.0:
+        return False
+    if req_max_duration <= 0.0:
+        return True
+    return req_max_duration > analyzed_end + 10.0
+
+
 @app.post("/api/youtube/download-analyze")
 def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
     """Full Windows Desktop workflow: Download YouTube HD MP4 + OCR/Replay + 25fps Ball/Spin + RTMO-s Skeleton/Racket + 6-Angle Cut + AI Coach + Auto-Memory."""
@@ -509,26 +528,29 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
     proj_file = ANALYSES_DIR / f"proj_{pid}.json"
     legacy_cache = ANALYSES_DIR / f"yt_hd_v32_{vid}.json"
 
-    # Instant YouTube-URL Auto-Memory: if already analyzed with local MP4 OR imported full record, load instantly!
+    # Instant YouTube-URL Auto-Memory: if already analyzed for the requested full range, load instantly!
     if not req.force and proj_file.exists():
         entry, cached = _load_project_by_id(pid)
-        if video_file.exists() or (
-            cached.get("dataProvenance") != "prescan_camera_only" and len(cached.get("rallies") or []) > 0
+        needs_upgrade = video_file.exists() and _cached_result_needs_longer_range(cached, req.maxDuration)
+        if not needs_upgrade and (
+            video_file.exists()
+            or (cached.get("dataProvenance") != "prescan_camera_only" and len(cached.get("rallies") or []) > 0)
         ):
             return {"cached": True, "autoRemembered": True, "project": entry, "result": cached}
     if not req.force and legacy_cache.exists() and video_file.exists():
         cached = json.loads(legacy_cache.read_text(encoding="utf-8"))
-        cached["streamUrl"] = f"/api/videos/yt/{vid}/stream"
-        cached["downloadedMp4"] = True
-        _save_project_record(
-            cached,
-            project_id=pid,
-            source_type="youtube",
-            youtube_id=vid,
-            youtube_url=f"https://www.youtube.com/watch?v={vid}",
-            source_path=str(video_file),
-        )
-        return {"cached": True, "autoRemembered": True, "result": cached}
+        if not _cached_result_needs_longer_range(cached, req.maxDuration):
+            cached["streamUrl"] = f"/api/videos/yt/{vid}/stream"
+            cached["downloadedMp4"] = True
+            _save_project_record(
+                cached,
+                project_id=pid,
+                source_type="youtube",
+                youtube_id=vid,
+                youtube_url=f"https://www.youtube.com/watch?v={vid}",
+                source_path=str(video_file),
+            )
+            return {"cached": True, "autoRemembered": True, "result": cached}
 
     jid = _create_job("正在下載 YouTube 高畫質影片並執行一鍵完整 AI 分析（OCR＋骨架＋25fps球軌＋純球桌對決切割＋戰略教練）...")
 

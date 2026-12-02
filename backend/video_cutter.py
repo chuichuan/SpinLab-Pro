@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -355,14 +356,149 @@ def map_clean_to_raw_time(clean_t: float, segments: List[Dict[str, Any]]) -> flo
     return clean_t
 
 
-def _ffmpeg_concat_segments(
+def _ffmpeg_concat_segments_chunked(
     ffmpeg: str,
     video_path: str,
     segments: List[Dict[str, Any]],
     out_mp4: Path,
     has_audio: bool,
 ) -> None:
-    """Cut and concatenate arbitrary segments frame-accurately into a browser-ready H.264 MP4."""
+    """Fast keyframe-seek per-segment cut + lossless concat demuxer for long 30-90+ min matches.
+
+    Placing -ss BEFORE -i jumps directly to each rally keyframe in milliseconds instead of linearly
+    decoding the entire 45-minute file 6 times, keeps RAM constant, and avoids Windows' 32K CLI limit.
+    """
+    use_audio = bool(has_audio)
+    any_audio_dropped = False
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix=".seg_", dir=str(out_mp4.parent)) as tmp_str:
+        tmp_dir = Path(tmp_str)
+        written_files: List[Path] = []
+
+        for i, seg in enumerate(segments):
+            s = max(0.0, float(seg["rawStart"]))
+            e = float(seg["rawEnd"])
+            dur = max(0.15, e - s)
+            seg_mp4 = tmp_dir / f"seg_{i:04d}.mp4"
+
+            def _build_seg_cmd(with_audio: bool) -> List[str]:
+                c = [
+                    ffmpeg,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{s:.3f}",
+                    "-i",
+                    video_path,
+                    "-t",
+                    f"{dur:.3f}",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "23",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-video_track_timescale",
+                    "90000",
+                ]
+                if with_audio:
+                    c += ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
+                else:
+                    c += ["-an"]
+                c += ["-avoid_negative_ts", "make_zero", str(seg_mp4)]
+                return c
+
+            try:
+                subprocess.run(_build_seg_cmd(use_audio), check=True, timeout=120, **_win_popen_kwargs())
+            except Exception:
+                if use_audio:
+                    subprocess.run(_build_seg_cmd(False), check=True, timeout=120, **_win_popen_kwargs())
+                    any_audio_dropped = True
+                    if i == 0:
+                        use_audio = False
+                else:
+                    raise
+
+            if seg_mp4.exists() and seg_mp4.stat().st_size > 200:
+                written_files.append(seg_mp4)
+
+        if not written_files:
+            raise RuntimeError("FFmpeg 分段切割未產生有效片段")
+
+        if len(written_files) == 1:
+            shutil.copy2(written_files[0], out_mp4)
+            return
+
+        concat_list = tmp_dir / "concat.txt"
+        concat_lines = [f"file '{p.name}'\n" for p in written_files]
+        concat_list.write_text("".join(concat_lines), encoding="utf-8")
+
+        copy_flags = ["-c:v", "copy", "-an"] if (not use_audio or any_audio_dropped) else ["-c", "copy"]
+        concat_cmd = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list),
+            *copy_flags,
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
+        try:
+            subprocess.run(concat_cmd, check=True, timeout=300, **_win_popen_kwargs())
+        except Exception:
+            if copy_flags == ["-c", "copy"]:
+                fallback_cmd = [
+                    ffmpeg,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_list),
+                    "-c:v",
+                    "copy",
+                    "-an",
+                    "-movflags",
+                    "+faststart",
+                    str(out_mp4),
+                ]
+                subprocess.run(fallback_cmd, check=True, timeout=300, **_win_popen_kwargs())
+            else:
+                raise
+
+
+def _ffmpeg_concat_segments(
+    ffmpeg: str,
+    video_path: str,
+    segments: List[Dict[str, Any]],
+    out_mp4: Path,
+    has_audio: bool,
+    raw_duration: float = 0.0,
+    force_chunked: bool = False,
+) -> None:
+    """Cut and concatenate arbitrary segments frame-accurately into a browser-ready H.264 MP4.
+
+    Uses fast single-pass filter_complex for short clips (<=18 segments & <=3 min), and automatically
+    switches to fast keyframe-seek per-segment + lossless concat demuxer for 30-90+ minute matches.
+    """
+    if force_chunked or len(segments) > 18 or raw_duration > 180.0:
+        _ffmpeg_concat_segments_chunked(ffmpeg, video_path, segments, out_mp4, has_audio)
+        return
+
     filter_parts: List[str] = []
     concat_inputs: List[str] = []
     for i, seg in enumerate(segments):
@@ -410,7 +546,7 @@ def _ffmpeg_concat_segments(
     ]
 
     try:
-        subprocess.run(cmd, check=True, timeout=240, **_win_popen_kwargs())
+        subprocess.run(cmd, check=True, timeout=420, **_win_popen_kwargs())
     except Exception:
         if has_audio:
             v_parts = [
@@ -442,7 +578,7 @@ def _ffmpeg_concat_segments(
                 "+faststart",
                 str(out_mp4),
             ]
-            subprocess.run(cmd_vo, check=True, timeout=240, **_win_popen_kwargs())
+            subprocess.run(cmd_vo, check=True, timeout=420, **_win_popen_kwargs())
         else:
             raise
 
@@ -510,7 +646,21 @@ def build_categorized_angle_videos(
             )
 
         out_mp4 = primary_mp4 if cat_key == "fixed_table" else (out_dir / f"{cut_id}_{cat_key}.mp4")
-        _ffmpeg_concat_segments(ffmpeg, video_path, segs, out_mp4, has_audio)
+        try:
+            _ffmpeg_concat_segments(
+                ffmpeg,
+                video_path,
+                segs,
+                out_mp4,
+                has_audio,
+                raw_duration=raw_duration,
+            )
+        except Exception:
+            if out_mp4.exists():
+                try:
+                    out_mp4.unlink()
+                except OSError:
+                    pass
 
         tot_dur = round(sum(s["duration"] for s in segs), 2)
         fsize = out_mp4.stat().st_size if out_mp4.exists() else 0

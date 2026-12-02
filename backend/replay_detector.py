@@ -55,16 +55,17 @@ def extract_frame_signature(frame: np.ndarray) -> Dict[str, Any]:
     flank_diff = float(abs(np.mean(left_flank) - np.mean(right_flank)))
     flank_mean = float(np.mean(left_flank) + np.mean(right_flank)) / 2.0
 
-    # Smooth matte floor typically has brightness 55..175, low std (<32), and strong L/R symmetry (<22)
-    flank_smooth_score = float(np.clip((38.0 - flank_std) / 26.0, 0.0, 1.0))
-    flank_sym_score = float(np.clip((28.0 - flank_diff) / 22.0, 0.0, 1.0))
-    flank_bright_ok = 1.0 if 48.0 <= flank_mean <= 185.0 else 0.35
+    # Smooth matte floor typically has low std (<40) and strong L/R symmetry (<26);
+    # support both classic grey/red arenas AND modern dark charcoal WTT arenas (flank_mean 20..205)
+    flank_smooth_score = float(np.clip((42.0 - flank_std) / 28.0, 0.0, 1.0))
+    flank_sym_score = float(np.clip((30.0 - flank_diff) / 24.0, 0.0, 1.0))
+    flank_bright_ok = 1.0 if 20.0 <= flank_mean <= 205.0 else 0.45
 
     # Also check left-right flipped correlation of middle court band (y=26..80)
     mid_band = gray[26:80, 10:150].astype(np.float32)
     mid_flip = np.fliplr(mid_band)
     mb_diff = float(np.mean(np.abs(mid_band - mid_flip)))
-    lr_symmetry = float(np.clip((48.0 - mb_diff) / 34.0, 0.0, 1.0))
+    lr_symmetry = float(np.clip((52.0 - mb_diff) / 36.0, 0.0, 1.0))
 
     # 4. Horizontal vs diagonal edge orientation in table center region (x=35..125, y=28..76)
     center = gray[28:76, 35:125]
@@ -81,11 +82,11 @@ def extract_frame_signature(frame: np.ndarray) -> Dict[str, Any]:
         horiz_ratio = 0.0
         diag_ratio = 0.0
 
-    # 5. Court floor pixel coverage (smooth mid-tone court floor across bottom 65%; exclude dark arena bokeh V<65)
+    # 5. Court floor pixel coverage (smooth matte court floor across bottom 65%; supports dark WTT & saturated ITTF mats)
     lower_hsv = hsv[30:86, :]
     lower_gray = gray[30:86, :]
     local_tex = np.abs(lower_gray.astype(np.float32) - cv2.GaussianBlur(lower_gray, (5, 5), 0).astype(np.float32))
-    court_floor_mask = (local_tex < 9.5) & (lower_hsv[:, :, 2] > 65) & (lower_hsv[:, :, 2] < 195) & (lower_hsv[:, :, 1] < 120)
+    court_floor_mask = (local_tex < 10.5) & (lower_hsv[:, :, 2] > 28) & (lower_hsv[:, :, 2] < 210) & (lower_hsv[:, :, 1] < 235)
     court_floor_ratio = float(np.mean(court_floor_mask))
 
     # 5B. Eye-level / table-level Serve Camera cues (選手發球平視鏡頭)
@@ -246,8 +247,16 @@ def analyze_camera_angles_and_shots(
         if sig["is_wipe_graphic"]:
             angle = "transition_wipe"
             angle_zh = "WTT 轉場動畫"
-        elif (main_cam_sim >= 0.85 and sig["main_court_geom"] >= 0.52) or (
-            main_cam_sim >= 0.90 and sig["court_floor_ratio"] >= 0.72
+        elif (
+            (main_cam_sim >= 0.85 and sig["main_court_geom"] >= 0.50)
+            or (main_cam_sim >= 0.90 and sig["court_floor_ratio"] >= 0.70)
+            or (
+                main_cam_sim >= 0.84
+                and float(huds[i]) >= 0.50
+                and not is_active_pan
+                and sig["main_court_geom"] >= 0.34
+                and sig.get("serve_cam_score", 0.0) < 0.48
+            )
         ):
             angle = "main_broadcast"
             angle_zh = "固定球桌主視角"
@@ -291,6 +300,18 @@ def analyze_camera_angles_and_shots(
                 "flow": fl_flow,
             }
         )
+
+    # 1A. Fixed-camera / gym / club fallback: if WTT broadcast geometry found <15% main_broadcast frames,
+    # promote the dominant stationary camera cluster (matching main_proto) to main_broadcast so Pass 2A/2B always run!
+    raw_main_cov = float(np.mean([1.0 if f["angle"] == "main_broadcast" else 0.0 for f in frame_labels]))
+    if raw_main_cov < 0.15 and n > 0:
+        for fl in frame_labels:
+            if (
+                fl["angle"] not in ("transition_wipe", "camera_pan")
+                and fl["main_cam_sim"] >= 0.78
+            ):
+                fl["angle"] = "main_broadcast"
+                fl["angle_zh"] = "固定球桌主視角"
 
     # 1B. Absorb leading cut-transition frame into adjacent camera_pan shot when next 2 frames are active pan
     for i in range(n - 2):

@@ -43,7 +43,7 @@ hiddenimports = [
 ]
 
 bin_dir = ROOT / "bin"
-for exe_name in ("ffmpeg.exe", "ffprobe.exe"):
+for exe_name in ("ffmpeg.exe", "ffprobe.exe", "qjs.exe"):
     p = bin_dir / exe_name
     if p.exists():
         binaries.append((str(p), "bin"))
@@ -60,6 +60,14 @@ for pkg in ("rapidocr_onnxruntime", "onnxruntime", "yt_dlp", "webview"):
     datas += d
     binaries += b
     hiddenimports += h
+
+try:
+    d, b, h = collect_all("yt_dlp_ejs")
+    datas += d
+    binaries += b
+    hiddenimports += h
+except Exception:
+    pass
 
 # Strip ARM64/x86 WebView2Loader.dll so pywebview 6.x cannot hit BadImageFormatException on x64 Windows,
 # and place x64 WebView2Loader.dll right in bundle root & webview/lib!

@@ -1,4 +1,4 @@
-name: Build Windows EXE (SpinLab Pro 3.0)
+name: Build Windows EXE (SpinLab Pro 3.1)
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-desktop.txt
 
-      - name: Download portable FFmpeg (Windows x64)
+      - name: Download portable FFmpeg & QuickJS Runtime (Windows x64)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "bin" | Out-Null
@@ -40,6 +40,9 @@ jobs:
           $fp = Get-ChildItem -Path "$env:RUNNER_TEMP\ffmpeg_extract" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
           Copy-Item $ff.FullName "bin\ffmpeg.exe" -Force
           Copy-Item $fp.FullName "bin\ffprobe.exe" -Force
+          # Bundle QuickJS-ng (1.8 MB) so yt-dlp 2026+ solves YouTube JS challenges locally on Windows without Deno/Node!
+          Invoke-WebRequest -Uri "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe" -OutFile "bin\qjs.exe" -MaximumRedirection 10
+          if ((Get-Item "bin\qjs.exe").Length -lt 500000) { throw "Downloaded bin\qjs.exe is unexpectedly small!" }
           Get-ChildItem "bin"
 
       - name: Download bundled ONNX Pose & Hand Models (RTMO-s + RTMDet-Nano-Hand)
@@ -112,7 +115,7 @@ jobs:
         run: |
           Set-Content -Path "dist\SpinLabPro3\SpinLabPro3_BrowserAppMode.bat" -Value "@echo off`r`nstart `"`" `"%~dp0SpinLabPro3.exe`" --browser`r`n" -Encoding ASCII
           Set-Content -Path "dist\SpinLabPro3\SpinLabPro3_SafeMode_NoGPU.bat" -Value "@echo off`r`nstart `"`" `"%~dp0SpinLabPro3.exe`" --disable-gpu`r`n" -Encoding ASCII
-          Compress-Archive -Path "dist\SpinLabPro3\*" -DestinationPath "dist\SpinLabPro3-v3.0.1-Windows-x64-Portable.zip" -Force
+          Compress-Archive -Path "dist\SpinLabPro3\*" -DestinationPath "dist\SpinLabPro3-v3.1.0-Windows-x64-Portable.zip" -Force
 
       - name: Build Single-File Standalone Windows EXE
         run: pyinstaller --noconfirm --clean build/SpinLabPro2_single.spec
@@ -127,36 +130,36 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "Single-file EXE self-test failed with exit code $($proc.ExitCode)"
           }
-          Rename-Item -Path "dist\SpinLabPro3-Single.exe" -NewName "SpinLabPro3-v3.0.1-Windows-x64-Single.exe"
+          Rename-Item -Path "dist\SpinLabPro3-Single.exe" -NewName "SpinLabPro3-v3.1.0-Windows-x64-Single.exe"
 
       - name: Upload GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SpinLabPro3-v3.0.1-Windows-x64
+          name: SpinLabPro3-v3.1.0-Windows-x64
           path: |
-            dist/SpinLabPro3-v3.0.1-Windows-x64-Portable.zip
-            dist/SpinLabPro3-v3.0.1-Windows-x64-Single.exe
+            dist/SpinLabPro3-v3.1.0-Windows-x64-Portable.zip
+            dist/SpinLabPro3-v3.1.0-Windows-x64-Single.exe
           retention-days: 90
 
-      - name: Publish GitHub Release v3.0.1 with Windows EXE Downloads
+      - name: Publish GitHub Release v3.1.0 with Windows EXE Downloads
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v3.0.1"
+          $tag = "v3.1.0"
           $ErrorActionPreference = "Continue"
           gh release view $tag *> $null
           $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = "Stop"
           if ($exists) {
             gh release upload $tag `
-              "dist\SpinLabPro3-v3.0.1-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro3-v3.0.1-Windows-x64-Single.exe" `
+              "dist\SpinLabPro3-v3.1.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro3-v3.1.0-Windows-x64-Single.exe" `
               --clobber
           } else {
             gh release create $tag `
-              "dist\SpinLabPro3-v3.0.1-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro3-v3.0.1-Windows-x64-Single.exe" `
-              --title "SpinLab Pro 3.0.1 (Windows x64 滿血離線 AI 版 — 修復黑畫面・離線介面・6大視角切割)" `
+              "dist\SpinLabPro3-v3.1.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro3-v3.1.0-Windows-x64-Single.exe" `
+              --title "SpinLab Pro 3.1.0 (Windows x64 — 全面移除虛擬示範・一鍵完整分析通知・只看正中球桌對決・匯出匯入與 YouTube 網址記憶)" `
               --notes-file "build\RELEASE_NOTES.md"
           }

@@ -285,6 +285,7 @@ def _assign_players(
 
     cand_a: List[Tuple[float, int]] = []
     cand_b: List[Tuple[float, int]] = []
+    fallback_cands: List[Tuple[float, int, float, float]] = []
 
     for i in range(len(boxes)):
         x1, y1, x2, y2, det_sc = boxes[i]
@@ -293,27 +294,30 @@ def _assign_players(
         cx = 0.5 * (x1 + x2)
         cy = 0.5 * (y1 + y2)
 
-        # Reject tiny distant audience figures or huge full-screen artifacts
-        if bh < frame_h * 0.09 or bw < frame_w * 0.02:
+        # Reject tiny distant audience figures or upper crowd stands
+        if bh < frame_h * 0.07 or bw < frame_w * 0.018:
             continue
-        if y2 < frame_h * 0.20:  # upper crowd stands
+        if y2 < frame_h * 0.16:
             continue
 
-        # Require at least 4 reasonably confident upper-body keypoints
+        # Require at least 2 reasonably confident upper-body keypoints (allows table-occluded lower bodies!)
         kp_conf = scores[i]
-        upper_good = int(np.sum(kp_conf[[KP_L_SHOULDER, KP_R_SHOULDER, KP_L_ELBOW, KP_R_ELBOW, KP_L_WRIST, KP_R_WRIST, KP_L_HIP, KP_R_HIP]] >= 0.25))
-        if upper_good < 3:
+        upper_good = int(np.sum(kp_conf[[KP_L_SHOULDER, KP_R_SHOULDER, KP_L_ELBOW, KP_R_ELBOW, KP_L_WRIST, KP_R_WRIST, KP_L_HIP, KP_R_HIP]] >= 0.20))
+        if upper_good < 2:
             continue
+
+        fb_score = float(det_sc) * 2.0 + (bh / frame_h) * 1.6
+        fallback_cands.append((fb_score, i, cx, cy))
 
         if orientation == "horizontal_wtt":
             # Active players stand on left and right sides around table vertical band
             vert_dist = abs(cy - tcy) / max(1.0, frame_h)
-            if vert_dist > 0.34:
+            if vert_dist > 0.44:
                 continue
             horiz_dist = abs(cx - tcx) / max(1.0, frame_w)
-            if horiz_dist > 0.48:
+            if horiz_dist > 0.54:
                 continue
-            rank = float(det_sc) * 2.0 + (bh / frame_h) * 1.4 - abs(horiz_dist - 0.24) * 1.6 - vert_dist * 1.2
+            rank = float(det_sc) * 2.0 + (bh / frame_h) * 1.4 - abs(horiz_dist - 0.24) * 1.4 - vert_dist * 1.1
             if cx < tcx:
                 cand_a.append((rank, i))
             else:
@@ -321,9 +325,9 @@ def _assign_players(
         else:
             # Vertical club view: Player A = Near (bottom half), Player B = Far (top half)
             horiz_dist = abs(cx - tcx) / max(1.0, frame_w)
-            if horiz_dist > 0.45:
+            if horiz_dist > 0.52:
                 continue
-            rank = float(det_sc) * 2.0 + (bh / frame_h) * 1.1 - horiz_dist * 1.4
+            rank = float(det_sc) * 2.0 + (bh / frame_h) * 1.1 - horiz_dist * 1.2
             if cy >= tcy:
                 cand_a.append((rank, i))
             else:
@@ -337,6 +341,25 @@ def _assign_players(
         cand_b.sort(key=lambda x: x[0], reverse=True)
         idx = cand_b[0][1]
         result["B"] = (boxes[idx], kpts[idx], scores[idx])
+
+    # Fallback: if table-ROI-gated assignment missed everyone (e.g. uncalibrated ROI / oblique club camera),
+    # assign the 1-2 most prominent foreground players so real skeletons always render!
+    if result["A"] is None and result["B"] is None and fallback_cands:
+        fallback_cands.sort(key=lambda x: x[0], reverse=True)
+        top = fallback_cands[:2]
+        if len(top) == 1:
+            idx = top[0][1]
+            result["A"] = (boxes[idx], kpts[idx], scores[idx])
+        else:
+            # Split by X (horizontal) or Y (vertical: bottom=A, top=B)
+            if orientation == "horizontal_wtt":
+                top.sort(key=lambda x: x[2])
+                result["A"] = (boxes[top[0][1]], kpts[top[0][1]], scores[top[0][1]])
+                result["B"] = (boxes[top[1][1]], kpts[top[1][1]], scores[top[1][1]])
+            else:
+                top.sort(key=lambda x: x[3], reverse=True)
+                result["A"] = (boxes[top[0][1]], kpts[top[0][1]], scores[top[0][1]])
+                result["B"] = (boxes[top[1][1]], kpts[top[1][1]], scores[top[1][1]])
 
     return result
 
@@ -461,12 +484,12 @@ def analyze_pose_and_racket_for_rallies(
     orientation: str,
     frame_labels: Optional[List[Dict[str, Any]]] = None,
     ball_impacts_hint: Optional[List[Dict[str, Any]]] = None,
-    target_fps: float = 8.0,
-    max_pose_frames: int = 150,
+    target_fps: float = 6.0,
+    max_pose_frames: int = 220,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     """Run RTMO-s multi-player skeleton + RTMDet-Nano-Hand + Racket Blade & Biomechanics analysis
-    strictly inside verified main_broadcast live rallies.
+    across all verified live rallies (never silently skipping rallies whose floor didn't match WTT heuristics).
     """
     pose_det = get_pose_detector(auto_download=True)
     hand_det = get_hand_detector(auto_download=True)
@@ -495,12 +518,12 @@ def analyze_pose_and_racket_for_rallies(
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
 
     total_rally_sec = sum(
-        max(0.5, float(r.get("end", 0.0)) - float(r.get("start", 0.0)) + 0.55) for r in rallies
+        max(0.5, float(r.get("end", 0.0)) - float(r.get("start", 0.0)) + 0.80) for r in rallies
     )
     eff_target_fps = target_fps
     if total_rally_sec > 0 and max_pose_frames > 0:
-        eff_target_fps = min(target_fps, max(3.0, max_pose_frames / total_rally_sec))
-    step = max(1, int(round(native_fps / max(2.5, eff_target_fps))))
+        eff_target_fps = min(target_fps, max(4.0, max_pose_frames / total_rally_sec))
+    step = max(1, int(round(native_fps / max(3.5, eff_target_fps))))
     eff_fps = native_fps / step
 
     # Real-world meters-per-normalized-unit calibration from ITTF table (2.74m x 1.525m)
@@ -513,16 +536,16 @@ def analyze_pose_and_racket_for_rallies(
         m_per_nx = 1.525 / tw_norm
         m_per_ny = 2.74 / th_norm
 
-    # Build quick lookup for main_broadcast frames from Pass 1
+    # Build quick lookup for camera labels from Pass 1
     label_times = [float(x["t"]) for x in (frame_labels or [])]
     label_types = [str(x.get("angle") or x.get("type") or "main_broadcast") for x in (frame_labels or [])]
 
-    def _is_main_cam(t_sec: float) -> bool:
+    def _angle_at(t_sec: float) -> str:
         if not label_times:
-            return True
+            return "main_broadcast"
         idx = int(np.searchsorted(label_times, t_sec))
         idx = max(0, min(len(label_types) - 1, idx))
-        return label_types[idx] == "main_broadcast"
+        return label_types[idx]
 
     raw_frames_data: List[Dict[str, Any]] = []
     ema_kpts: Dict[str, Optional[np.ndarray]] = {"A": None, "B": None}
@@ -546,11 +569,18 @@ def analyze_pose_and_racket_for_rallies(
 
     for r_idx, rally in enumerate(rallies):
         rid = int(rally.get("id", r_idx + 1))
-        rs = max(0.0, float(rally.get("start", 0.0)) - 0.35)
-        re = float(rally.get("end", rs + 2.0)) + 0.20
+        rs = max(0.0, float(rally.get("start", 0.0)) - 0.65)
+        re = float(rally.get("end", rs + 2.0)) + 0.45
         start_f = int(round(rs * native_fps))
         end_f = int(round(re * native_fps))
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+
+        # Check if this rally has main_broadcast frames; if not, don't filter by angle (club/custom camera!)
+        rally_has_main = any(
+            label_types[k] == "main_broadcast"
+            for k, lt in enumerate(label_times)
+            if rs <= lt <= re
+        )
 
         ema_kpts["A"] = None
         ema_kpts["B"] = None
@@ -572,14 +602,15 @@ def analyze_pose_and_racket_for_rallies(
                 continue
 
             t_sec = round(f_no / native_fps, 3)
-            if not _is_main_cam(t_sec):
+            ang = _angle_at(t_sec)
+            if ang == "transition_wipe" or (rally_has_main and ang in ("closeup_break",)):
                 prev_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                 f_no += 1
                 continue
 
             analyzed_frames += 1
             cur_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            boxes, kpts, scs = pose_det.detect(frame, score_thr=0.25, nms_thr=0.50)
+            boxes, kpts, scs = pose_det.detect(frame, score_thr=0.22, nms_thr=0.50)
             assigned = _assign_players(boxes, kpts, scs, w, h, table_roi, orientation)
 
             frame_players: Dict[str, Any] = {}
@@ -595,7 +626,7 @@ def analyze_pose_and_racket_for_rallies(
                     prev_xy = ema_kpts[side]
                     blended = kp_xy.copy()
                     for j in range(17):
-                        if kp_sc[j] >= 0.25:
+                        if kp_sc[j] >= 0.22:
                             blended[j] = ema_alpha * kp_xy[j] + (1.0 - ema_alpha) * prev_xy[j]
                         else:
                             blended[j] = prev_xy[j]
@@ -604,7 +635,7 @@ def analyze_pose_and_racket_for_rallies(
 
                 # Accumulate wrist motion for automatic dominant-hand identification
                 for hand_side, w_idx in (("left", KP_L_WRIST), ("right", KP_R_WRIST)):
-                    if kp_sc[w_idx] >= 0.25:
+                    if kp_sc[w_idx] >= 0.22:
                         cur_w = kp_xy[w_idx]
                         pw = prev_wrists_px[side][hand_side]
                         if pw is not None:
@@ -613,32 +644,39 @@ def analyze_pose_and_racket_for_rallies(
                                 wrist_motion_acc[side][hand_side] += mv
                         prev_wrists_px[side][hand_side] = cur_w.copy()
 
-                # Hand detection inside padded player bbox using RTMDet-Nano-Hand (3.8 MB ONNX)
+                # Hand detection inside padded player bbox using RTMDet-Nano-Hand (3.8 MB ONNX, every 2nd pose frame for fast CPU)
                 hand_boxes_full: List[np.ndarray] = []
-                if hand_det is not None:
-                    pad_x = max(24.0, (box[2] - box[0]) * 0.22)
-                    pad_y = max(20.0, (box[3] - box[1]) * 0.14)
+                if hand_det is not None and (analyzed_frames % 2 == 1):
+                    pbw = max(12.0, float(box[2] - box[0]))
+                    pbh = max(20.0, float(box[3] - box[1]))
+                    pad_x = max(24.0, pbw * 0.22)
+                    pad_y = max(20.0, pbh * 0.14)
                     cx0 = max(0, int(box[0] - pad_x))
                     cy0 = max(0, int(box[1] - pad_y))
                     cx1 = min(w, int(box[2] + pad_x))
                     cy1 = min(h, int(box[3] + pad_y))
                     if cx1 - cx0 >= 24 and cy1 - cy0 >= 24:
                         hboxes = hand_det.detect(frame[cy0:cy1, cx0:cx1], score_thr=0.26)
-                        if len(hboxes) > 0:
+                        for hb in hboxes:
+                            hw = float(hb[2] - hb[0])
+                            hh = float(hb[3] - hb[1])
+                            # Reject oversized torso-level false positives so hand box hugs the actual hand
+                            if hw > max(64.0, pbh * 0.42) or hh > max(64.0, pbh * 0.36):
+                                continue
+                            hand_boxes_full.append(
+                                np.array([hb[0] + cx0, hb[1] + cy0, hb[2] + cx0, hb[3] + cy0, hb[4]], dtype=np.float32)
+                            )
+                        if hand_boxes_full:
                             hand_detected_frames[side] += 1
-                            for hb in hboxes:
-                                hand_boxes_full.append(
-                                    np.array([hb[0] + cx0, hb[1] + cy0, hb[2] + cx0, hb[3] + cy0, hb[4]], dtype=np.float32)
-                                )
 
                 # Match detected hand boxes closest to left/right wrists
                 matched_hands: Dict[str, Optional[np.ndarray]] = {"left": None, "right": None}
                 for hand_side, w_idx in (("left", KP_L_WRIST), ("right", KP_R_WRIST)):
-                    if kp_sc[w_idx] < 0.20 or not hand_boxes_full:
+                    if kp_sc[w_idx] < 0.18 or not hand_boxes_full:
                         continue
                     wx, wy = kp_xy[w_idx]
                     best_hb = None
-                    best_d = max(42.0, (box[3] - box[1]) * 0.30)
+                    best_d = max(44.0, (box[3] - box[1]) * 0.32)
                     for hb in hand_boxes_full:
                         hcx = 0.5 * (hb[0] + hb[2])
                         hcy = 0.5 * (hb[1] + hb[3])

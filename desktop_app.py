@@ -225,14 +225,17 @@ def run_self_test(gui_test: bool = False) -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 3.0.1 Frozen Self-Test ===")
+        log("=== SpinLab Pro 3.1.0 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
-        # 1. Verify bundled FFmpeg
+        # 1. Verify bundled FFmpeg & QuickJS (for YouTube HD yt-dlp JS solver)
         ffmpeg_path = shutil.which("ffmpeg")
-        log(f"FFmpeg: {ffmpeg_path}")
+        qjs_path = shutil.which("qjs") or shutil.which("qjs.exe")
+        log(f"FFmpeg: {ffmpeg_path} | QuickJS: {qjs_path}")
         assert ffmpeg_path, "FFmpeg not found in bundled PATH!"
+        if sys.platform == "win32" and is_frozen():
+            assert qjs_path, "Bundled QuickJS (qjs.exe) not found in frozen PATH!"
 
         # 2. Verify OpenCV + RapidOCR bundled ONNX models + bundled offline vendor JS
         import cv2
@@ -337,28 +340,69 @@ def run_self_test(gui_test: bool = False) -> int:
 
         log(f"yt-dlp version: {yt_dlp.version.__version__}")
 
-        # 8. Verify FastAPI + Uvicorn HTTP endpoints & local offline vendor scripts
+        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts & Project Memory Export/Import/Lookup
         port = find_free_port(18765)
         server, _ = start_backend_thread(port)
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "3.0.1"
+        assert health.get("version") == "3.1.0"
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 3.0" in html, "Frontend HTML missing expected v3.0 title!"
+            assert "SpinLab Pro 3.1" in html, "Frontend HTML missing expected v3.1 title!"
             assert "/static/vendor/tailwindcss.min.js" in html, "Local offline Tailwind bundle missing!"
+            assert "btn-load-wtt-demo" not in html, "Virtual demo button must be removed in v3.1!"
         for vfile in ("tailwindcss.min.js", "chart.umd.min.js", "lucide.min.js"):
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/vendor/{vfile}", timeout=5.0) as r:
                 assert r.status == 200 and len(r.read()) > 50_000, f"Vendor asset {vfile} failed!"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/wtt/catalog", timeout=5.0) as r:
             cat = json.loads(r.read().decode("utf-8"))
             assert cat.get("count", 0) >= 15, f"Expected >=15 curated WTT matches, got {cat.get('count')}"
-        log(f"Frontend, Offline Vendor JS & WTT Catalog verified ({cat['count']} matches).")
+
+        # 8B. Round-trip test for /api/projects import -> YouTube-URL memory lookup -> export -> delete
+        import_payload = json.dumps({
+            "schema": "spinlab-pro-project",
+            "schemaVersion": "3.1",
+            "project": {
+                "title": "SelfTest WTT Match",
+                "youtubeId": "ZZ99SelfTst",
+                "youtubeUrl": "https://www.youtube.com/watch?v=ZZ99SelfTst",
+            },
+            "result": {
+                "videoName": "SelfTest WTT Match",
+                "duration": 30.0,
+                "dataProvenance": "hd_25fps_pose_racket_measured",
+                "rallies": sample_rallies,
+                "replays": [],
+                "youtube": {"id": "ZZ99SelfTst", "url": "https://www.youtube.com/watch?v=ZZ99SelfTst", "title": "SelfTest WTT Match"},
+            },
+        }).encode("utf-8")
+        req_imp = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/projects/import",
+            data=import_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_imp, timeout=5.0) as r:
+            imp_resp = json.loads(r.read().decode("utf-8"))
+            assert imp_resp.get("ok") is True and imp_resp["project"]["projectId"] == "yt_ZZ99SelfTst"
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/projects/lookup?url=https://youtu.be/ZZ99SelfTst?t=12",
+            timeout=5.0,
+        ) as r:
+            lk = json.loads(r.read().decode("utf-8"))
+            assert lk.get("found") is True and len(lk["result"]["rallies"]) == 2
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst/export", timeout=5.0) as r:
+            exp_pkg = json.loads(r.read().decode("utf-8"))
+            assert exp_pkg.get("schema") == "spinlab-pro-project" and len(exp_pkg["result"]["rallies"]) == 2
+        req_del = urllib.request.Request(f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst", method="DELETE")
+        with urllib.request.urlopen(req_del, timeout=5.0) as r:
+            assert json.loads(r.read().decode("utf-8")).get("ok") is True
+        log(f"Frontend, Offline Vendor JS, WTT Catalog ({cat['count']} matches) & Project Memory/Export/Import verified.")
 
         # 9. Verify Windows WebView2 DLLs, EdgeChromium detection, & optional live GUI render check
         if sys.platform == "win32":
@@ -396,7 +440,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 UI_READY_INFO.clear()
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 test_win = webview.create_window(
-                    title="SpinLab Pro 3.0 GUI Render Smoke Test",
+                    title="SpinLab Pro 3.1 GUI Render Smoke Test",
                     url=f"http://127.0.0.1:{port}/",
                     width=1280,
                     height=800,
@@ -420,7 +464,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 3.0.1 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 3.1.0 SELF-TESTS PASSED! ===")
         return 0
     except Exception as exc:
         import traceback
@@ -430,7 +474,7 @@ def run_self_test(gui_test: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 3.0 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 3.1 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
     parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
@@ -441,7 +485,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test(gui_test=args.gui_test)
 
-    _log_startup("=== SpinLab Pro 3.0.1 Desktop Startup ===")
+    _log_startup("=== SpinLab Pro 3.1.0 Desktop Startup ===")
     if args.disable_gpu:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
@@ -478,7 +522,7 @@ def main() -> int:
         if use_webview:
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 3.0 — AI 6大運鏡分類切割・骨架手拍球追蹤・生物力學與戰略教練系統",
+                title="SpinLab Pro 3.1 — 一鍵完整實測・純球桌對決快看・骨架球軌與分析記憶庫",
                 url=url,
                 width=1480,
                 height=940,

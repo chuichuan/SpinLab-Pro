@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpinLab Pro 3.0 — AI 桌球骨架、手拍球追蹤與戰略教練系統</title>
-  <meta name="description" content="支援自動切割固定球桌連續檔案、RTMO-s 雙人骨架/手部/球拍/球體四合一追蹤、25fps 著台彈跳與旋轉物理估算、國乒三段基準與 AI 戰略打法教練室。" />
+  <title>SpinLab Pro 3.1 — 一鍵完整實測・純球桌對決快看・骨架球軌與分析記憶庫</title>
+  <meta name="description" content="移除虛擬示範，專注真實比賽一鍵完整分析：背景分析完成通知、只看正中球桌對決快看、RTMO-s 雙人骨架/手拍/25fps球軌、一鍵匯出匯入與 YouTube 網址自動記憶載入。" />
   <script src="/static/vendor/tailwindcss.min.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
   <script src="/static/vendor/lucide.min.js"></script>
@@ -30,8 +30,8 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- Top Broadcast Studio Header -->
-  <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
+  <!-- Top Broadcast Studio Header (Clean v3.1 Real-Analysis Only) -->
+  <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/92 backdrop-blur-md">
     <div class="max-w-[1480px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-emerald-500 flex items-center justify-center shadow-lg shadow-cyan-500/20 shrink-0">
@@ -39,13 +39,13 @@
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.0</h1>
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.1</h1>
             <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-              骨架＋球拍＋純球桌切割＋AI 戰略教練
+              待命 · 貼上網址或上傳影片即一鍵分析
             </span>
           </div>
-          <p class="text-[11px] text-slate-400 truncate">自動切割固定球桌連續檔 · RTMO-s 雙人骨架/手/球拍/球追蹤 · 物理旋轉與 AI 戰略打法建議</p>
+          <p class="text-[11px] text-slate-400 truncate">一鍵完整實測分析（完成通知）· 只看正中球桌對決快看 · 雙人骨架球軌 · 一鍵匯出/匯入與 YouTube 網址記憶</p>
         </div>
       </div>
 
@@ -54,29 +54,26 @@
           <i data-lucide="tv" class="w-3.5 h-3.5"></i>
           <span>WTT 賽事庫</span>
         </button>
-        <button id="btn-load-wtt-demo" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition cursor-pointer" title="載入 720p WTT 多視角示範影片（含骨架/球拍追蹤、自動切割固定球桌與 AI 教練室）">
-          <i data-lucide="sparkles" class="w-3.5 h-3.5 text-cyan-400"></i>
-          <span>WTT 多視角示範</span>
-        </button>
         <input id="video-upload-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/*" class="hidden" />
-        <button id="btn-upload" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer">
+        <button id="btn-upload" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer" title="上傳本機 MP4/MOV/WebM 比賽影片並自動啟動一鍵完整分析">
           <i data-lucide="upload" class="w-3.5 h-3.5"></i>
           <span>上傳影片</span>
         </button>
-        <button id="btn-analyze" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer">
-          <i data-lucide="cpu" class="w-3.5 h-3.5"></i>
-          <span id="btn-analyze-label">執行 AI 分析</span>
+        <input id="project-import-input" type="file" accept=".json,.spinlab.json,application/json" class="hidden" />
+        <button id="btn-import-project" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 transition cursor-pointer" title="匯入 .spinlab.json 分析檔，立即載入所有時間點、回合與數據並存入記憶庫">
+          <i data-lucide="folder-input" class="w-3.5 h-3.5 text-cyan-400"></i>
+          <span>匯入分析檔</span>
         </button>
-        <button id="btn-export-quick" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer" title="匯出 Markdown 報告">
-          <i data-lucide="download" class="w-3.5 h-3.5 text-amber-400"></i>
-          <span class="hidden lg:inline">匯出</span>
+        <button id="btn-export-project" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 transition cursor-pointer" title="將目前完整分析（時間點、回合、骨架/球軌、統計與教練建議）一鍵匯出為 .spinlab.json">
+          <i data-lucide="package-check" class="w-3.5 h-3.5 text-amber-400"></i>
+          <span>一鍵匯出分析檔</span>
         </button>
       </div>
     </div>
   </header>
 
-  <!-- YouTube URL Command Strip & Quick WTT Match Picker -->
-  <section class="border-b border-slate-800/80 bg-slate-950/70">
+  <!-- Unified 1-Click Full Analysis Bar + Automatic YouTube-URL Memory & Saved Projects Strip -->
+  <section class="border-b border-slate-800/80 bg-slate-950/75">
     <div class="max-w-[1480px] mx-auto px-3 sm:px-5 py-2.5 space-y-2">
       <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2">
         <div class="relative flex-1">
@@ -86,29 +83,48 @@
           <input
             id="youtube-url-input"
             type="text"
-            placeholder="貼上任意 YouTube 桌球比賽網址（例如 https://www.youtube.com/watch?v=DHxcmcGrpn8）或輸入關鍵字搜尋 WTT..."
+            placeholder="貼上 YouTube 桌球比賽網址（已分析過的網址會自動記憶秒載！）或輸入選手名搜尋 WTT..."
             class="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-900 border border-slate-700/90 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition"
           />
         </div>
         <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-          <button id="btn-download-youtube-hd" type="button" class="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/15 cursor-pointer" title="下載 YouTube 720p MP4 → 自動切割純固定球桌連續檔 → 25fps 彈跳旋轉 + RTMO-s 雙人骨架/球拍 + AI 戰略建議">
-            <i data-lucide="download-cloud" class="w-3.5 h-3.5"></i>
-            <span>HD 下載＋切割＋骨架實測</span>
+          <button id="btn-oneclick-analyze" type="button" class="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer" title="一鍵完整分析（下載HD → 骨架/手/球拍 → 25fps球軌彈跳 → 純球桌對決切割 → AI戰略教練；完成自動發出提示音與通知）">
+            <i data-lucide="zap" class="w-3.5 h-3.5 fill-current"></i>
+            <span id="btn-oneclick-label">一鍵完整分析</span>
           </button>
-          <button id="btn-load-youtube" type="button" class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 transition cursor-pointer" title="免下載 3 秒快速預掃描多機位與重播">
-            <i data-lucide="radar" class="w-3.5 h-3.5"></i>
-            <span>3 秒快掃</span>
+          <button id="btn-force-reanalyze" type="button" class="hidden inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer" title="忽略快取，依目前球桌校正與參數強制重新跑完整分析">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-cyan-400"></i>
+            <span>強制重跑</span>
           </button>
-          <button id="btn-load-v1-demo" type="button" class="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 transition cursor-pointer" title="切回原版固定機位互動球桌示範 (48s)">
-            <i data-lucide="play-circle" class="w-3.5 h-3.5"></i>
-            <span class="hidden sm:inline">固定機位示範</span>
-          </button>
+        </div>
+      </div>
+
+      <!-- Instant YouTube-URL Memory Match Pill -->
+      <div id="yt-memory-pill" class="hidden rounded-lg px-3 py-1.5 bg-emerald-500/12 border border-emerald-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 font-bold text-[10px] shrink-0">自動記憶命中</span>
+          <span id="yt-memory-text" class="text-emerald-200 truncate">已記憶此 YouTube 網址，免重算即可秒載！</span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="btn-yt-memory-load" type="button" class="px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] transition cursor-pointer">立即秒載紀錄</button>
+          <button id="btn-yt-memory-rerun" type="button" class="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] transition cursor-pointer">強制重新分析</button>
+        </div>
+      </div>
+
+      <!-- Persistent Memory Library Bar (Remembered YouTube URLs & Local/Imported Matches) -->
+      <div id="saved-projects-bar" class="hidden flex items-center gap-1.5 overflow-x-auto chip-scroll pb-0.5">
+        <span class="text-[11px] text-emerald-300 font-semibold shrink-0 mr-0.5 inline-flex items-center gap-1">
+          <i data-lucide="history" class="w-3 h-3"></i>
+          <span>已分析記憶庫：</span>
+        </span>
+        <div id="saved-projects-list" class="flex items-center gap-1.5">
+          <!-- Populated from GET /api/projects -->
         </div>
       </div>
 
       <!-- Quick WTT Featured Match Chips -->
       <div class="flex items-center gap-1.5 overflow-x-auto chip-scroll pb-0.5">
-        <span class="text-[11px] text-slate-500 font-medium shrink-0 mr-0.5">快速點選 WTT 賽事：</span>
+        <span class="text-[11px] text-slate-500 font-medium shrink-0 mr-0.5">快速點選 WTT 實戰：</span>
         <div id="quick-wtt-chips" class="flex items-center gap-1.5">
           <!-- Populated from /api/wtt/catalog -->
         </div>
@@ -119,16 +135,39 @@
   <!-- Analysis Progress Banner -->
   <div id="analysis-progress-bar" class="hidden border-b border-cyan-500/30 bg-slate-900/95">
     <div class="max-w-[1480px] mx-auto px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-      <div class="flex items-center gap-2.5">
+      <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
-        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200">正在啟動 AI 多視角視覺追蹤與計分板 OCR 運算...</span>
+        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200 truncate">正在背景執行一鍵完整分析（完成後將發出提示音與通知，您可以先忙其他事再回來檢閱）...</span>
       </div>
-      <div class="flex items-center gap-3 w-full sm:w-80">
+      <div class="flex items-center gap-3 w-full sm:w-80 shrink-0">
         <div class="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
           <div id="analysis-progress-fill" class="h-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-200" style="width: 0%"></div>
         </div>
         <span id="analysis-progress-pct" class="text-xs font-mono text-cyan-300 w-10 text-right tabular-nums">0%</span>
         <button id="btn-cancel-analysis" type="button" class="text-[11px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 border border-rose-500/30 cursor-pointer">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Analysis Complete Notification Action Banner -->
+  <div id="analysis-complete-banner" class="hidden border-b border-emerald-500/45 bg-emerald-950/60">
+    <div class="max-w-[1480px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2 text-xs min-w-0">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+        <span id="analysis-complete-text" class="font-semibold text-emerald-200">完整分析已完成並自動記憶！</span>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap shrink-0">
+        <button id="btn-complete-pure-duel" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition cursor-pointer">
+          <i data-lucide="zap" class="w-3.5 h-3.5 fill-current"></i>
+          <span>立即播放「只看正中球桌對決」</span>
+        </button>
+        <button id="btn-complete-export" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-semibold text-xs transition cursor-pointer">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          <span>一鍵匯出分析檔</span>
+        </button>
+        <button id="btn-complete-dismiss" type="button" class="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer" title="關閉通知列">
+          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+        </button>
       </div>
     </div>
   </div>
@@ -145,43 +184,37 @@
           <div class="flex items-center">
             <div class="px-2.5 py-1.5 flex items-center gap-1.5 min-w-[130px] sm:min-w-[165px]">
               <span id="sb-serve-a" class="w-2 h-2 rounded-full bg-amber-400 opacity-0 transition-opacity shrink-0" title="發球方"></span>
-              <span id="sb-name-a" class="font-sans font-bold text-white truncate max-w-[160px]">WANG CHUQIN</span>
+              <span id="sb-name-a" class="font-sans font-bold text-white truncate max-w-[160px]">選手 A</span>
             </div>
-            <div id="sb-games-a" class="wtt-games-cell px-2 py-1.5 font-bold text-sm flex items-center justify-center min-w-[28px]">2</div>
-            <div id="sb-pts-a" class="wtt-points-cell px-2.5 py-1.5 font-extrabold text-sm flex items-center justify-center min-w-[34px]">6</div>
+            <div id="sb-games-a" class="wtt-games-cell px-2 py-1.5 font-bold text-sm flex items-center justify-center min-w-[28px]">-</div>
+            <div id="sb-pts-a" class="wtt-points-cell px-2.5 py-1.5 font-extrabold text-sm flex items-center justify-center min-w-[34px]">--</div>
           </div>
           <div class="w-px bg-slate-700"></div>
           <!-- Player B -->
           <div class="flex items-center">
-            <div id="sb-pts-b" class="wtt-points-cell px-2.5 py-1.5 font-extrabold text-sm flex items-center justify-center min-w-[34px]">5</div>
-            <div id="sb-games-b" class="wtt-games-cell px-2 py-1.5 font-bold text-sm flex items-center justify-center min-w-[28px]">1</div>
+            <div id="sb-pts-b" class="wtt-points-cell px-2.5 py-1.5 font-extrabold text-sm flex items-center justify-center min-w-[34px]">--</div>
+            <div id="sb-games-b" class="wtt-games-cell px-2 py-1.5 font-bold text-sm flex items-center justify-center min-w-[28px]">-</div>
             <div class="px-2.5 py-1.5 flex items-center justify-end gap-1.5 min-w-[130px] sm:min-w-[165px]">
-              <span id="sb-name-b" class="font-sans font-bold text-white truncate max-w-[160px]">LIN YUN-JU</span>
+              <span id="sb-name-b" class="font-sans font-bold text-white truncate max-w-[160px]">選手 B</span>
               <span id="sb-serve-b" class="w-2 h-2 rounded-full bg-amber-400 opacity-0 transition-opacity shrink-0" title="發球方"></span>
             </div>
           </div>
         </div>
 
         <!-- Live AI Camera & Replay Verdict Pill -->
-        <div id="live-ai-verdict-pill" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
-          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-          <span id="live-ai-verdict-text">主轉播機位 · 實戰比賽</span>
+        <div id="live-ai-verdict-pill" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 text-slate-300 border border-slate-700">
+          <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
+          <span id="live-ai-verdict-text">待命 · 請選擇賽事、上傳影片或匯入分析檔</span>
         </div>
       </div>
 
-      <!-- Analysis Perspective Switcher & YouTube HD Live-Scan Trigger -->
+      <!-- Analysis Perspective Switcher -->
       <div class="flex items-center gap-2 flex-wrap">
         <div class="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px]">
           <span class="text-slate-400 px-1.5">統計視角：</span>
-          <button id="btn-persp-a" type="button" class="px-2.5 py-1 rounded-md font-semibold bg-cyan-500 text-slate-950 transition cursor-pointer">王楚欽</button>
-          <button id="btn-persp-b" type="button" class="px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition cursor-pointer">林昀儒</button>
+          <button id="btn-persp-a" type="button" class="px-2.5 py-1 rounded-md font-semibold bg-cyan-500 text-slate-950 transition cursor-pointer">選手 A</button>
+          <button id="btn-persp-b" type="button" class="px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition cursor-pointer">選手 B</button>
         </div>
-
-        <!-- YouTube HD Live-Capture OCR Scan Button (visible in YouTube mode) -->
-        <button id="btn-hd-live-scan" type="button" class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 transition cursor-pointer" title="擷取播放中的 YouTube HD 畫面送往後端 RapidOCR 讀取精準比數與光流慢動作">
-          <i data-lucide="scan-eye" class="w-3.5 h-3.5"></i>
-          <span id="btn-hd-live-scan-label">啟動 HD 畫面同步 OCR 掃描</span>
-        </button>
       </div>
     </section>
 
@@ -191,21 +224,15 @@
         <span id="provenance-badge" class="px-2 py-0.5 rounded-md font-bold text-[11px] shrink-0"></span>
         <span id="provenance-text" class="text-slate-200"></span>
       </div>
-      <button id="btn-provenance-upgrade-hd" type="button" class="hidden px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] transition cursor-pointer shrink-0">
-        立即執行 HD 下載＋25fps 球體實測
-      </button>
-    </div>
-
-    <!-- Live HD Capture Active Status Strip (hidden unless scanning YouTube live) -->
-    <div id="live-scan-banner" class="hidden studio-card rounded-xl px-4 py-2.5 border-rose-500/45 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-2.5 text-xs">
-        <span class="w-2.5 h-2.5 rounded-full bg-rose-500 live-scan-dot shrink-0"></span>
-        <span class="font-bold text-rose-300">HD 即時 AI 掃描中</span>
-        <span id="live-scan-telemetry" class="text-slate-300 font-mono">已掃描 0 格 · 請直接播放 YouTube（支援 1.5x–2x 加速播放）</span>
-      </div>
-      <div class="flex items-center gap-2">
-        <button id="btn-finish-live-scan" type="button" class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition cursor-pointer">完成掃描並更新全場統計</button>
-        <button id="btn-cancel-live-scan" type="button" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition cursor-pointer">中止</button>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="btn-provenance-upgrade-hd" type="button" class="hidden px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] transition cursor-pointer shrink-0">
+          下載 HD 影片補齊骨架與球軌
+        </button>
+        <input id="link-video-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/*" class="hidden" />
+        <button id="btn-link-local-video" type="button" class="hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] transition cursor-pointer shrink-0">
+          <i data-lucide="link" class="w-3 h-3"></i>
+          <span>關聯本機影片對照播放</span>
+        </button>
       </div>
     </div>
 
@@ -216,20 +243,62 @@
       <div class="xl:col-span-7 flex flex-col gap-3">
         <div id="video-dropzone" class="studio-card rounded-xl overflow-hidden transition">
           <!-- 16:9 Stage Container -->
-          <div id="stage-container" class="relative w-full aspect-video bg-black select-none overflow-hidden">
-            <!-- 1. HTML5 Video Player (WTT Demo MP4 & Local Uploads) -->
+          <div id="stage-container" class="relative w-full aspect-video bg-slate-950 select-none overflow-hidden">
+            <!-- 1. HTML5 Video Player (YouTube HD Cache & Local Uploads) -->
             <video id="main-video" class="hidden w-full h-full object-contain bg-black" playsinline crossorigin="anonymous"></video>
-            <!-- 2. YouTube IFrame Player Container -->
+            <!-- 2. YouTube IFrame Player Container (for imported YouTube timestamps or stream fallback) -->
             <div id="yt-player-wrapper" class="hidden absolute inset-0 w-full h-full bg-black">
               <div id="yt-player-mount" class="w-full h-full"></div>
             </div>
-            <!-- 3. Synthetic Fixed-Angle Demo Canvas (v1 legacy mode) -->
-            <canvas id="demo-canvas" class="hidden w-full h-full block"></canvas>
-            <!-- 4. Computer Vision Overlay Canvas (always on top, pointer-events-none unless calibrating) -->
+            <!-- 3. Computer Vision Overlay Canvas (always on top, pointer-events-none unless calibrating) -->
             <canvas id="overlay-canvas" class="absolute inset-0 w-full h-full pointer-events-none z-10"></canvas>
 
+            <!-- 4. Clean Empty-Stage Launch Overlay (Zero Virtual Demos!) -->
+            <div id="stage-empty-welcome" class="absolute inset-0 z-20 flex flex-col items-center justify-center p-5 sm:p-8 text-center bg-gradient-to-br from-slate-950 via-slate-900/95 to-slate-950">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400/20 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center mb-3 shadow-lg shadow-cyan-500/10">
+                <i data-lucide="zap" class="w-6 h-6 text-emerald-400"></i>
+              </div>
+              <h2 class="text-base sm:text-lg font-bold text-white tracking-tight">SpinLab Pro 3.1 — 一鍵完整實測分析</h2>
+              <p class="text-xs text-slate-400 mt-1 max-w-md leading-relaxed">
+                已移除全部虛擬示範！貼上 YouTube 網址、拖放本機比賽影片，或直接匯入 <code class="text-cyan-300">.spinlab.json</code> 分析檔；完整分析完成會發出通知，並直接切換「只看正中球桌對決」快速檢閱。
+              </p>
+              <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button id="btn-welcome-upload" type="button" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer">
+                  <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                  <span>上傳本機影片（自動完整分析）</span>
+                </button>
+                <button id="btn-welcome-wtt" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition cursor-pointer">
+                  <i data-lucide="tv" class="w-3.5 h-3.5"></i>
+                  <span>挑選 WTT 真實比賽</span>
+                </button>
+                <button id="btn-welcome-import" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 transition cursor-pointer">
+                  <i data-lucide="folder-input" class="w-3.5 h-3.5 text-cyan-400"></i>
+                  <span>匯入分析檔 (.spinlab.json)</span>
+                </button>
+              </div>
+              <div id="welcome-recent-wrap" class="hidden mt-4 pt-3 border-t border-slate-800/80 w-full max-w-lg">
+                <div class="text-[11px] text-emerald-300 font-semibold mb-1.5">點一下秒載您上次已分析的比賽：</div>
+                <div id="welcome-recent-list" class="flex flex-wrap items-center justify-center gap-1.5"></div>
+              </div>
+            </div>
+
+            <!-- 5. Imported-Local-Project Video Link Overlay (only when imported JSON has no YouTube & no local MP4 yet) -->
+            <div id="stage-link-video-banner" class="hidden absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center bg-slate-950/92">
+              <div class="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center mb-2.5">
+                <i data-lucide="file-check-2" class="w-5 h-5 text-cyan-300"></i>
+              </div>
+              <h3 id="link-video-title" class="text-sm font-bold text-white">已匯入分析時間點與完整戰術統計！</h3>
+              <p class="text-xs text-slate-400 mt-1 max-w-md">
+                下方時間軸、回合清單、落點熱區與 AI 戰略教練室皆已完整載入。若想同步檢視影片畫面與骨架／球軌疊加，請選取本機原始影片檔：
+              </p>
+              <button id="btn-stage-link-video" type="button" class="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition cursor-pointer">
+                <i data-lucide="link" class="w-3.5 h-3.5"></i>
+                <span>關聯本機影片檔播放（不需重算）</span>
+              </button>
+            </div>
+
             <!-- Top-Left Live Telemetry HUD -->
-            <div id="stage-hud-top-left" class="absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1.5 pointer-events-none">
+            <div id="stage-hud-top-left" class="hidden absolute top-2.5 left-2.5 z-20 flex flex-wrap items-center gap-1.5 pointer-events-none">
               <div class="px-2 py-1 rounded-md bg-slate-950/80 border border-slate-700/80 backdrop-blur text-[11px] font-mono text-slate-200 flex items-center gap-1.5 tabular-nums">
                 <span class="text-slate-400">球速</span>
                 <span id="hud-speed" class="text-cyan-300 font-bold">0 km/h</span>
@@ -244,9 +313,9 @@
             </div>
 
             <!-- Top-Right Source Label -->
-            <div id="upload-hint-pill" class="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-md bg-slate-950/80 border border-slate-700/70 text-[11px] text-slate-300 pointer-events-none hidden sm:flex items-center gap-1.5 max-w-[48%]">
+            <div id="upload-hint-pill" class="hidden absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-md bg-slate-950/80 border border-slate-700/70 text-[11px] text-slate-300 pointer-events-none items-center gap-1.5 max-w-[48%]">
               <i data-lucide="film" class="w-3 h-3 text-cyan-400 shrink-0"></i>
-              <span id="video-filename-label" class="truncate">載入中...</span>
+              <span id="video-filename-label" class="truncate">尚未載入影片</span>
             </div>
 
             <!-- ROI Calibration Helper Notice -->
@@ -257,13 +326,13 @@
             </div>
           </div>
 
-          <!-- Multi-Angle Categorized Cut Switcher & Download Strip (SpinLab Pro 3.0) -->
+          <!-- Multi-Angle Categorized Cut Switcher & Download Strip -->
           <div id="clean-cut-bar" class="hidden px-3 py-2 bg-emerald-950/35 border-t border-emerald-500/30 flex flex-col gap-2 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 shrink-0">
                   <i data-lucide="scissors" class="w-3.5 h-3.5"></i>
-                  <span>分類切割視角切換：</span>
+                  <span>視角切換：</span>
                 </span>
                 <div id="category-cut-pills" class="inline-flex items-center flex-wrap gap-1 rounded-lg bg-slate-950/90 p-0.5 border border-slate-800 text-[11px]">
                   <button id="btn-src-raw" type="button" class="px-2.5 py-1 rounded-md font-semibold bg-cyan-500 text-slate-950 transition cursor-pointer">原始轉播</button>
@@ -277,7 +346,7 @@
                 </a>
                 <a id="btn-download-bundle-zip" href="#" download class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/90 hover:bg-indigo-400 text-white font-bold text-[11px] transition cursor-pointer" title="打包下載所有已切割合併的視角分類 MP4 與時間軸對照表">
                   <i data-lucide="folder-archive" class="w-3 h-3"></i>
-                  <span>打包全部分類 ZIP</span>
+                  <span>全部分類 ZIP</span>
                 </a>
               </div>
             </div>
@@ -291,8 +360,8 @@
           <div class="px-3 pt-2.5 pb-2 bg-slate-900/95 border-t border-slate-800 space-y-1.5">
             <div class="flex items-center justify-between text-[11px] font-mono text-slate-400 tabular-nums">
               <span id="time-current">00:00.0</span>
-              <span id="timeline-rally-info" class="text-slate-300 font-sans truncate max-w-[65%] text-center">點擊上方實戰回合或下方 6 色「運鏡與視角分類軌」可直接跳轉檢視</span>
-              <span id="time-duration">00:56.8</span>
+              <span id="timeline-rally-info" class="text-slate-300 font-sans truncate max-w-[65%] text-center">點擊上方實戰回合或下方 6 色「運鏡與視角分類軌」可直接跳轉對照</span>
+              <span id="time-duration">00:00.0</span>
             </div>
 
             <!-- Track 1: Live Rallies Scrubber -->
@@ -311,20 +380,26 @@
             </div>
           </div>
 
-          <!-- Playback & Frame Control Bar -->
+          <!-- Playback & Ultra-Fast Pure-Duel Control Bar -->
           <div class="px-3 py-2.5 bg-slate-900/95 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 flex-wrap">
               <button id="btn-play-pause" type="button" class="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition cursor-pointer" title="播放 / 暫停 (空白鍵)">
                 <i id="icon-play-pause" data-lucide="play" class="w-4 h-4 fill-current"></i>
               </button>
+              <button id="btn-prev-rally" type="button" class="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-200 text-[11px] font-semibold border border-slate-700 transition cursor-pointer" title="上一回合 (快捷鍵 [ )">
+                <i data-lucide="skip-back" class="w-3 h-3"></i>
+                <span>上回合</span>
+              </button>
+              <button id="btn-next-rally" type="button" class="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-200 text-[11px] font-semibold border border-slate-700 transition cursor-pointer" title="下一回合 (快捷鍵 ] )">
+                <span>下回合</span>
+                <i data-lucide="skip-forward" class="w-3 h-3"></i>
+              </button>
+              <button id="btn-pure-duel-toggle" type="button" class="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/45 text-[11px] font-bold transition cursor-pointer" title="極速快看：自動跳過所有重播、慢動作、選手特寫、運鏡與回合間隙，只看正中球桌實戰對決！">
+                <i data-lucide="zap" class="w-3.5 h-3.5 fill-current"></i>
+                <span id="pure-duel-label">只看正中球桌對決：開</span>
+              </button>
               <button id="btn-step-back" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition cursor-pointer" title="上一格 (←)">-1格</button>
               <button id="btn-step-fwd" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition cursor-pointer" title="下一格 (→)">+1格</button>
-              <button id="btn-skip-back" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono border border-slate-700 transition cursor-pointer" title="倒退 3 秒">-3s</button>
-              <button id="btn-skip-fwd" type="button" class="px-2 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono border border-slate-700 transition cursor-pointer" title="快轉 3 秒">+3s</button>
-              <button id="btn-skip-replays-toggle" type="button" class="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/35 text-[11px] font-medium transition cursor-pointer" title="播放時自動跳過 AI 偵測到的慢動作重播片段">
-                <i data-lucide="fast-forward" class="w-3 h-3"></i>
-                <span id="skip-replays-label">自動跳過重播：開</span>
-              </button>
             </div>
 
             <div class="flex items-center gap-1.5 flex-wrap">
@@ -334,7 +409,7 @@
                 <button type="button" class="speed-btn px-2 py-1 rounded-md bg-slate-800 text-cyan-300 font-semibold transition cursor-pointer" data-speed="1">1x</button>
                 <button type="button" class="speed-btn px-2 py-1 rounded-md text-slate-400 hover:text-white transition cursor-pointer" data-speed="1.5">1.5x</button>
               </div>
-              <button id="btn-quick-tag" type="button" class="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-xs font-medium transition cursor-pointer" title="在目前時間點新增手動回合標記">
+              <button id="btn-quick-tag" type="button" class="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 text-xs font-medium transition cursor-pointer" title="在目前時間點新增手動回合標記並自動存入記憶庫">
                 <i data-lucide="bookmark-plus" class="w-3.5 h-3.5"></i>
                 <span>標記回合</span>
               </button>
@@ -419,7 +494,7 @@
 
           <div class="grid grid-cols-2 gap-2.5">
             <div>
-              <label for="select-table-orientation" class="block text-[11px] text-slate-400 mb-1">球桌拍攝視角（決定短/長球座標）</label>
+              <label for="select-table-orientation" class="block text-[11px] text-slate-400 mb-1">球桌拍攝視角（自動偵測短/長球）</label>
               <select id="select-table-orientation" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
                 <option value="auto">自動判斷（轉播＝橫向 / 自拍＝直向）</option>
                 <option value="horizontal_wtt">WTT 橫向（左右對打・中網垂直）</option>
@@ -427,22 +502,14 @@
               </select>
             </div>
             <div>
-              <label for="select-analysis-engine" class="block text-[11px] text-slate-400 mb-1">分析引擎模式（上傳影片）</label>
-              <select id="select-analysis-engine" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
-                <option value="backend-ai">後端 AI：OCR + 重播 + 25fps 彈跳</option>
-                <option value="browser-fast">瀏覽器快速模式（單一固定機位）</option>
+              <label for="select-style" class="block text-[11px] text-slate-400 mb-1">分析對象打法設定</label>
+              <select id="select-style" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
+                <option value="lhs-inverted">左手橫拍兩面反膠 (如林昀儒/王楚欽)</option>
+                <option value="rhs-inverted">右手橫拍兩面反膠</option>
+                <option value="penhold">直拍橫打 (如 F. 勒布倫)</option>
+                <option value="rhs-pips">右手橫拍顆粒 / 削球</option>
               </select>
             </div>
-          </div>
-
-          <div>
-            <label for="select-style" class="block text-[11px] text-slate-400 mb-1">分析對象打法設定</label>
-            <select id="select-style" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
-              <option value="lhs-inverted">左手橫拍兩面反膠 (如林昀儒/王楚欽)</option>
-              <option value="rhs-inverted">右手橫拍兩面反膠</option>
-              <option value="penhold">直拍橫打 (如 F. 勒布倫)</option>
-              <option value="rhs-pips">右手橫拍顆粒 / 削球</option>
-            </select>
           </div>
 
           <div class="grid grid-cols-2 gap-3 pt-0.5">
@@ -483,7 +550,10 @@
 
           <!-- Visual Overlay Toggles -->
           <div class="pt-1 border-t border-slate-800/80">
-            <span class="block text-[11px] text-slate-400 mb-2">即時視覺化疊加圖層（四合一同步繪製）</span>
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="text-[11px] text-slate-400">即時視覺化疊加圖層（四合一同步繪製）</span>
+              <span id="overlay-track-status" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">待命</span>
+            </div>
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
               <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-cyan-500/30 cursor-pointer hover:border-cyan-400">
                 <input id="toggle-skeleton" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
@@ -899,7 +969,7 @@
             <i data-lucide="tv" class="w-4 h-4 text-rose-500"></i>
             <span>WTT 官方 YouTube 賽事庫與即時搜尋</span>
           </h2>
-          <p class="text-xs text-slate-400">點選任一 WTT 比賽即可載入高畫質轉播並自動執行多機位鏡頭與 AI 重播預掃描</p>
+          <p class="text-xs text-slate-400">點選任一 WTT 比賽即自動檢查記憶庫（已分析直接秒載），或啟動背景一鍵完整分析並在完成後通知您回看</p>
         </div>
         <button id="btn-close-wtt-modal" type="button" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
           <i data-lucide="x" class="w-4 h-4"></i>
@@ -934,10 +1004,6 @@
       </div>
     </div>
   </div>
-
-  <!-- Hidden Offscreen Canvas for Browser CV & HD Live Capture -->
-  <canvas id="cv-worker-canvas" class="hidden"></canvas>
-  <video id="capture-hidden-video" class="hidden" playsinline muted></video>
 
   <script src="/static/app.js"></script>
   <script>

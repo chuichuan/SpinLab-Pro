@@ -10,17 +10,19 @@ Provides:
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
+import re
 import shutil
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -57,8 +59,10 @@ for d in (VIDEOS_DIR, UPLOADS_DIR, ANALYSES_DIR, CUTS_DIR, CLIPS_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
+PROJECTS_INDEX_FILE = ANALYSES_DIR / "projects_index.json"
+PROJECTS_LOCK = threading.Lock()
 
-app = FastAPI(title="SpinLab Pro 3.0 — AI 桌球骨架、手拍球追蹤與戰略教練系統", version="3.0.0")
+app = FastAPI(title="SpinLab Pro 3.1 — AI 桌球完整實測・純球桌對決快看・骨架球軌與戰略教練系統", version="3.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -84,6 +88,166 @@ def _register_cut_metadata(result: Dict[str, Any], source_path: str) -> None:
             "rallies": {int(r["id"]): {"start": float(r["start"]), "end": float(r["end"])} for r in (result.get("rallies") or [])},
             "cleanCut": cc,
         }
+
+
+def _safe_project_id(pid: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_-]+", "_", (pid or "").strip())[:64]
+    return clean or f"proj_{uuid.uuid4().hex[:10]}"
+
+
+def _read_projects_index_unlocked() -> List[Dict[str, Any]]:
+    if not PROJECTS_INDEX_FILE.exists():
+        return []
+    try:
+        data = json.loads(PROJECTS_INDEX_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _write_projects_index_unlocked(entries: List[Dict[str, Any]]) -> None:
+    tmp = PROJECTS_INDEX_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, PROJECTS_INDEX_FILE)
+
+
+def _find_local_video_for_project(entry: Dict[str, Any]) -> Tuple[Optional[Path], Optional[str]]:
+    yt_id = entry.get("youtubeId")
+    if yt_id:
+        p = VIDEOS_DIR / f"yt_{yt_id}.mp4"
+        if p.exists() and p.stat().st_size > 50_000:
+            return p, f"/api/videos/yt/{yt_id}/stream"
+    vid = entry.get("videoId")
+    if vid:
+        for p in UPLOADS_DIR.glob(f"{vid}.*"):
+            if p.exists() and p.stat().st_size > 10_000:
+                return p, f"/api/videos/upload/{vid}/stream"
+    return None, None
+
+
+def _save_project_record(
+    result: Dict[str, Any],
+    *,
+    project_id: Optional[str] = None,
+    source_type: str = "upload",
+    title: Optional[str] = None,
+    youtube_id: Optional[str] = None,
+    youtube_url: Optional[str] = None,
+    video_id: Optional[str] = None,
+    source_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persist full analysis JSON and upsert summary entry into projects_index.json (YouTube-URL & video memory)."""
+    yt_meta = result.get("youtube") if isinstance(result.get("youtube"), dict) else {}
+    yt_id = youtube_id or yt_meta.get("id") or extract_youtube_id(youtube_url or yt_meta.get("url") or "")
+    yt_url = youtube_url or yt_meta.get("url") or (f"https://www.youtube.com/watch?v={yt_id}" if yt_id else None)
+    vid = video_id or result.get("videoId")
+
+    if not project_id:
+        if yt_id:
+            project_id = f"yt_{yt_id}"
+        elif vid:
+            project_id = f"up_{vid}"
+        else:
+            project_id = f"imp_{uuid.uuid4().hex[:10]}"
+    pid = _safe_project_id(project_id)
+
+    res_title = (
+        title
+        or result.get("videoName")
+        or yt_meta.get("title")
+        or (f"YouTube ({yt_id})" if yt_id else f"分析專案 {pid}")
+    )
+    cc = result.get("cleanCut") if isinstance(result.get("cleanCut"), dict) else None
+    cut_id = cc.get("cutId") if cc else None
+    pose_tl = (result.get("poseTracking") or {}).get("poseTimeline") or []
+    ball_tr = result.get("ballTracks") or []
+
+    result["projectId"] = pid
+    result["videoName"] = res_title
+    if vid:
+        result["videoId"] = vid
+    if yt_id and not isinstance(result.get("youtube"), dict):
+        result["youtube"] = {"id": yt_id, "url": yt_url, "title": res_title}
+    if source_path:
+        _register_cut_metadata(result, source_path)
+
+    result_file = ANALYSES_DIR / f"proj_{pid}.json"
+    tmp_res = result_file.with_suffix(".tmp")
+    tmp_res.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_res, result_file)
+
+    entry = {
+        "projectId": pid,
+        "sourceType": source_type if source_type in ("youtube", "upload", "imported") else ("youtube" if yt_id else "upload"),
+        "youtubeId": yt_id,
+        "youtubeUrl": yt_url,
+        "videoId": vid,
+        "title": res_title,
+        "players": result.get("players") or {"A": "Player A", "B": "Player B"},
+        "duration": round(float(result.get("duration") or 0.0), 2),
+        "rallyCount": len(result.get("rallies") or []),
+        "replayCount": len(result.get("replays") or []),
+        "poseFrames": len(pose_tl),
+        "ballPoints": len(ball_tr),
+        "bounceCount": len(result.get("bounceEvents") or []),
+        "cutId": cut_id,
+        "dataProvenance": result.get("dataProvenance") or "hd_pass1_coarse",
+        "analyzedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "resultFile": result_file.name,
+    }
+
+    with PROJECTS_LOCK:
+        entries = [e for e in _read_projects_index_unlocked() if e.get("projectId") != pid]
+        entries.insert(0, entry)
+        _write_projects_index_unlocked(entries[:80])
+
+    return entry
+
+
+def _enrich_project_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(entry)
+    vpath, stream_url = _find_local_video_for_project(out)
+    out["hasLocalMp4"] = vpath is not None
+    out["streamUrl"] = stream_url
+    cut_id = out.get("cutId")
+    out["hasCleanCut"] = bool(cut_id and (CUTS_DIR / f"{cut_id}.mp4").exists())
+    return out
+
+
+def _load_project_by_id(project_id: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    pid = _safe_project_id(project_id)
+    with PROJECTS_LOCK:
+        entries = _read_projects_index_unlocked()
+        entry = next((e for e in entries if e.get("projectId") == pid), None)
+    rfile = ANALYSES_DIR / (entry["resultFile"] if entry and entry.get("resultFile") else f"proj_{pid}.json")
+    if not rfile.exists():
+        raise HTTPException(status_code=404, detail="找不到此已儲存的分析紀錄檔案")
+    res = json.loads(rfile.read_text(encoding="utf-8"))
+    if entry is None:
+        entry = {
+            "projectId": pid,
+            "sourceType": "youtube" if (res.get("youtube") or {}).get("id") else "upload",
+            "youtubeId": (res.get("youtube") or {}).get("id"),
+            "youtubeUrl": (res.get("youtube") or {}).get("url"),
+            "videoId": res.get("videoId"),
+            "title": res.get("videoName") or pid,
+            "cutId": (res.get("cleanCut") or {}).get("cutId"),
+            "resultFile": rfile.name,
+        }
+    enriched = _enrich_project_entry(entry)
+    vpath, stream_url = _find_local_video_for_project(enriched)
+    res["projectId"] = pid
+    if vpath and stream_url:
+        res["streamUrl"] = stream_url
+        res["downloadedMp4"] = True
+        _register_cut_metadata(res, str(vpath))
+    else:
+        res["downloadedMp4"] = False
+        # Still keep cleanCut available if its cut MP4 exists on disk
+        if res.get("cleanCut") and not enriched["hasCleanCut"]:
+            res["cleanCut"] = None
+    return enriched, res
+
 
 # In-memory job tracker & live-scan sessions
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -201,6 +365,7 @@ class YouTubeDownloadAnalyzeRequest(BaseModel):
 
 class AnalyzeVideoRequest(BaseModel):
     videoId: str
+    videoName: Optional[str] = None
     tableRoi: Optional[Dict[str, float]] = None
     scoreboardRoi: Optional[Dict[str, float]] = None
     tableOrientation: str = "auto"
@@ -255,7 +420,7 @@ async def notify_ui_ready(request: Request):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro 3.0 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 3.1 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
@@ -264,20 +429,22 @@ def health_check():
     ms = get_model_status()
     return {
         "status": "ok",
-        "version": "3.0.1",
+        "version": "3.1.0",
         "desktopFrozen": is_frozen(),
         "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
+        "jsRuntimeAvailable": any(shutil.which(x) is not None for x in ("qjs", "qjs.exe", "deno", "deno.exe", "node", "node.exe")),
         "poseModelReady": ms["poseModelReady"],
         "handModelReady": ms["handModelReady"],
         "dataDir": str(CACHE_DIR),
         "engines": [
             "RapidOCR Broadcast Scoreboard Reader",
             "6-Signal Multi-Angle AI Replay Detector",
-            "FFmpeg 6-Angle Categorized Video Cutter",
+            "FFmpeg 6-Angle Categorized Video Cutter & Pure-Duel Fast Review",
             "Pass 2A 25fps Ball + Short/Long Bounce + CVPRW-2025 Spin Physics",
             "Pass 2B RTMO-s ONNX 17-Keypoint Skeleton + RTMDet-Nano-Hand + Racket Blade",
             "AI Strategic & Playstyle Coaching Playbook Engine",
+            "YouTube-URL Auto-Memory & Portable .spinlab.json Project Export/Import",
         ],
     }
 
@@ -308,7 +475,7 @@ def api_youtube_prescan(req: YouTubeRequest):
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址（例如 https://www.youtube.com/watch?v=...）")
 
-    cache_file = ANALYSES_DIR / f"yt_prescan_v30_{vid}.json"
+    cache_file = ANALYSES_DIR / f"yt_prescan_v32_{vid}.json"
     if cache_file.exists() and not req.force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         return {"cached": True, "result": cached}
@@ -332,21 +499,38 @@ def api_youtube_prescan(req: YouTubeRequest):
 
 @app.post("/api/youtube/download-analyze")
 def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
-    """Full Windows Desktop workflow: Download YouTube HD MP4 + OCR/Replay + 25fps Ball/Spin + RTMO-s Skeleton/Racket + Fixed-Table Auto-Cut + AI Coach."""
+    """Full Windows Desktop workflow: Download YouTube HD MP4 + OCR/Replay + 25fps Ball/Spin + RTMO-s Skeleton/Racket + 6-Angle Cut + AI Coach + Auto-Memory."""
     vid = extract_youtube_id(req.url)
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址")
 
-    cache_file = ANALYSES_DIR / f"yt_hd_v30_{vid}.json"
+    pid = f"yt_{vid}"
     video_file = VIDEOS_DIR / f"yt_{vid}.mp4"
-    if cache_file.exists() and video_file.exists() and not req.force:
-        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    proj_file = ANALYSES_DIR / f"proj_{pid}.json"
+    legacy_cache = ANALYSES_DIR / f"yt_hd_v32_{vid}.json"
+
+    # Instant YouTube-URL Auto-Memory: if already analyzed with local MP4 OR imported full record, load instantly!
+    if not req.force and proj_file.exists():
+        entry, cached = _load_project_by_id(pid)
+        if video_file.exists() or (
+            cached.get("dataProvenance") != "prescan_camera_only" and len(cached.get("rallies") or []) > 0
+        ):
+            return {"cached": True, "autoRemembered": True, "project": entry, "result": cached}
+    if not req.force and legacy_cache.exists() and video_file.exists():
+        cached = json.loads(legacy_cache.read_text(encoding="utf-8"))
         cached["streamUrl"] = f"/api/videos/yt/{vid}/stream"
         cached["downloadedMp4"] = True
-        _register_cut_metadata(cached, str(video_file))
-        return {"cached": True, "result": cached}
+        _save_project_record(
+            cached,
+            project_id=pid,
+            source_type="youtube",
+            youtube_id=vid,
+            youtube_url=f"https://www.youtube.com/watch?v={vid}",
+            source_path=str(video_file),
+        )
+        return {"cached": True, "autoRemembered": True, "result": cached}
 
-    jid = _create_job("正在下載 YouTube 高畫質影片並啟動滿血計分板 OCR + 25fps 球體彈跳 + RTMO-s 骨架/球拍 + 自動切割固定球桌...")
+    jid = _create_job("正在下載 YouTube 高畫質影片並執行一鍵完整 AI 分析（OCR＋骨架＋25fps球軌＋純球桌對決切割＋戰略教練）...")
 
     def worker():
         try:
@@ -369,7 +553,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
                 enable_pose_tracking=req.enablePoseTracking,
                 auto_cut_fixed_table=req.autoCutFixedTable,
                 cuts_dir=str(CUTS_DIR),
-                cut_id=f"yt_{vid}_v30",
+                cut_id=f"yt_{vid}_v32",
                 hint_player_a=meta["player_a"],
                 hint_player_b=meta["player_b"],
                 progress_cb=lambda p, m: _update_job(jid, 30 + int(p * 0.70), m),
@@ -386,12 +570,19 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             res["videoName"] = meta["title"]
             res["streamUrl"] = f"/api/videos/yt/{vid}/stream"
             res["downloadedMp4"] = True
-            _register_cut_metadata(res, meta["video_path"])
-            cache_file.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+            _save_project_record(
+                res,
+                project_id=pid,
+                source_type="youtube",
+                title=meta["title"],
+                youtube_id=vid,
+                youtube_url=meta["url"],
+                source_path=meta["video_path"],
+            )
             _finish_job(jid, res)
         except Exception as dl_err:
             # Graceful fallback to YouTube Storyboard Pre-Scan so user is never blocked!
-            _update_job(jid, 45, f"YouTube 影片串流受限，自動切換為多機位預掃描模式... ({str(dl_err)[:60]})")
+            _update_job(jid, 45, f"YouTube 影片串流受限，自動切換為多機位時間軸分析... ({str(dl_err)[:60]})")
             try:
                 fb = analyze_youtube_storyboard(
                     req.url,
@@ -399,6 +590,14 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
                 )
                 fb["downloadFallbackReason"] = str(dl_err)[:240]
                 fb["downloadedMp4"] = False
+                _save_project_record(
+                    fb,
+                    project_id=pid,
+                    source_type="youtube",
+                    title=(fb.get("youtube") or {}).get("title"),
+                    youtube_id=vid,
+                    youtube_url=f"https://www.youtube.com/watch?v={vid}",
+                )
                 _finish_job(jid, fb)
             except Exception as exc2:
                 _fail_job(jid, f"下載失敗 ({dl_err}) 且預掃描失敗 ({exc2})")
@@ -419,7 +618,7 @@ def stream_youtube_downloaded(video_id: str, request: Request):
 def api_demo_wtt_broadcast(force: bool = False):
     """Run (or return cached) full SpinLab Pro 3.0 AI pipeline on the 720p WTT 6-Angle Demo."""
     ensure_wtt_demo_video(str(WTT_DEMO_MP4))
-    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v31.json"
+    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v32.json"
     cut_file = CUTS_DIR / "demo_wtt_v31.mp4"
     if cache_file.exists() and cut_file.exists() and not force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -522,11 +721,13 @@ def download_categorized_zip_bundle(cut_id: str):
     with CUT_LOCK:
         reg = CUT_REGISTRY.get(cid)
     if not reg and cid == "demo_wtt_v31" and WTT_DEMO_MP4.exists():
-        cf = ANALYSES_DIR / "wtt_demo_broadcast_ai_v31.json"
-        if cf.exists():
-            _register_cut_metadata(json.loads(cf.read_text(encoding="utf-8")), str(WTT_DEMO_MP4))
-            with CUT_LOCK:
-                reg = CUT_REGISTRY.get(cid)
+        for cname in ("wtt_demo_broadcast_ai_v32.json", "wtt_demo_broadcast_ai_v31.json"):
+            cf = ANALYSES_DIR / cname
+            if cf.exists():
+                _register_cut_metadata(json.loads(cf.read_text(encoding="utf-8")), str(WTT_DEMO_MP4))
+                with CUT_LOCK:
+                    reg = CUT_REGISTRY.get(cid)
+                break
     clean_cut_meta = reg.get("cleanCut") if reg else None
     zip_path = build_categorized_zip_bundle(CUTS_DIR, cid, clean_cut_meta)
     if not zip_path.exists() or zip_path.stat().st_size < 100:
@@ -546,11 +747,13 @@ def download_single_rally_clip(cut_id: str, rally_id: int):
     if not meta:
         # Try recovering from saved demo or analysis JSON
         if cid in ("demo_wtt_v31", "demo_wtt_v30") and WTT_DEMO_MP4.exists():
-            cf = ANALYSES_DIR / "wtt_demo_broadcast_ai_v31.json"
-            if cf.exists():
-                _register_cut_metadata(json.loads(cf.read_text(encoding="utf-8")), str(WTT_DEMO_MP4))
-                with CUT_LOCK:
-                    meta = CUT_REGISTRY.get(cid)
+            for cname in ("wtt_demo_broadcast_ai_v32.json", "wtt_demo_broadcast_ai_v31.json"):
+                cf = ANALYSES_DIR / cname
+                if cf.exists():
+                    _register_cut_metadata(json.loads(cf.read_text(encoding="utf-8")), str(WTT_DEMO_MP4))
+                    with CUT_LOCK:
+                        meta = CUT_REGISTRY.get(cid)
+                    break
     if not meta:
         raise HTTPException(status_code=404, detail="找不到此分析的原始影片對應資料，請重新執行分析")
 
@@ -609,7 +812,7 @@ def stream_uploaded_video(video_id: str, request: Request):
 @app.post("/api/analyze/video")
 def api_analyze_video(req: AnalyzeVideoRequest):
     path = _resolve_video_path(req.videoId)
-    jid = _create_job("啟動 SpinLab Pro 3.0 引擎（OCR+重播過濾 → 25fps 彈跳旋轉 → RTMO-s 骨架/球拍 → 自動切割固定球桌 → AI 教練）...")
+    jid = _create_job("啟動 SpinLab Pro 3.1 完整分析引擎（自動球桌定位 → OCR+重播 → 25fps 球體彈跳 → RTMO-s 骨架/球拍 → 純球桌對決切割 → AI 戰略教練）...")
 
     def worker():
         try:
@@ -630,10 +833,20 @@ def api_analyze_video(req: AnalyzeVideoRequest):
                 enable_pose_tracking=req.enablePoseTracking,
                 auto_cut_fixed_table=req.autoCutFixedTable,
                 cuts_dir=str(CUTS_DIR),
-                cut_id=f"up_{req.videoId}_v30",
+                cut_id=f"up_{req.videoId}_v32",
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
-            _register_cut_metadata(res, str(path))
+            res["videoId"] = req.videoId
+            res["streamUrl"] = f"/api/videos/upload/{req.videoId}/stream"
+            res["downloadedMp4"] = True
+            _save_project_record(
+                res,
+                project_id=f"up_{req.videoId}",
+                source_type="upload",
+                title=req.videoName or path.name,
+                video_id=req.videoId,
+                source_path=str(path),
+            )
             _finish_job(jid, res)
         except Exception as exc:
             _fail_job(jid, str(exc))
@@ -649,6 +862,175 @@ def api_get_job(job_id: str):
         if not job:
             raise HTTPException(status_code=404, detail="找不到分析工作 ID")
         return JSONResponse(job)
+
+
+# ==========================================
+# Persistent Project Memory Library, YouTube-URL Auto-Recall & 1-Click Export/Import (.spinlab.json)
+# ==========================================
+@app.get("/api/projects")
+def api_list_projects():
+    with PROJECTS_LOCK:
+        entries = _read_projects_index_unlocked()
+    enriched = [_enrich_project_entry(e) for e in entries]
+    return {"count": len(enriched), "projects": enriched}
+
+
+@app.get("/api/projects/lookup")
+def api_lookup_project_by_url(url: str = ""):
+    vid = extract_youtube_id(url)
+    if not vid:
+        return {"found": False}
+    pid = f"yt_{vid}"
+    proj_file = ANALYSES_DIR / f"proj_{pid}.json"
+    if proj_file.exists():
+        entry, res = _load_project_by_id(pid)
+        return {"found": True, "project": entry, "result": res}
+    # Check legacy yt_hd cache files too
+    for legacy_name in (f"yt_hd_v32_{vid}.json", f"yt_hd_v30_{vid}.json"):
+        lf = ANALYSES_DIR / legacy_name
+        if lf.exists():
+            cached = json.loads(lf.read_text(encoding="utf-8"))
+            vpath = VIDEOS_DIR / f"yt_{vid}.mp4"
+            entry = _save_project_record(
+                cached,
+                project_id=pid,
+                source_type="youtube",
+                youtube_id=vid,
+                youtube_url=f"https://www.youtube.com/watch?v={vid}",
+                source_path=str(vpath) if vpath.exists() else None,
+            )
+            enriched, res = _load_project_by_id(pid)
+            return {"found": True, "project": enriched, "result": res}
+    return {"found": False}
+
+
+@app.get("/api/projects/{project_id}")
+def api_get_project(project_id: str):
+    entry, res = _load_project_by_id(project_id)
+    return {"project": entry, "result": res}
+
+
+@app.put("/api/projects/{project_id}")
+async def api_update_project(project_id: str, request: Request):
+    """Persist user edits (manual rally tags, win/loss overrides, notes, ROI) back to disk."""
+    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="無效的專案更新格式")
+    entry, existing = _load_project_by_id(project_id)
+    for key in ("rallies", "replays", "players", "tableRoi", "scoreboardRoi", "tableOrientation", "videoName"):
+        if key in payload:
+            existing[key] = payload[key]
+    vpath, _ = _find_local_video_for_project(entry)
+    updated = _save_project_record(
+        existing,
+        project_id=entry["projectId"],
+        source_type=entry.get("sourceType") or "upload",
+        title=existing.get("videoName") or entry.get("title"),
+        youtube_id=entry.get("youtubeId"),
+        youtube_url=entry.get("youtubeUrl"),
+        video_id=entry.get("videoId"),
+        source_path=str(vpath) if vpath else None,
+    )
+    return {"ok": True, "project": _enrich_project_entry(updated)}
+
+
+@app.get("/api/projects/{project_id}/export")
+def api_export_project(project_id: str):
+    entry, res = _load_project_by_id(project_id)
+    package = {
+        "schema": "spinlab-pro-project",
+        "schemaVersion": "3.1",
+        "exportedAt": datetime.datetime.now().isoformat(timespec="seconds"),
+        "project": {
+            "projectId": entry["projectId"],
+            "sourceType": entry.get("sourceType"),
+            "youtubeId": entry.get("youtubeId"),
+            "youtubeUrl": entry.get("youtubeUrl"),
+            "videoId": entry.get("videoId"),
+            "title": entry.get("title"),
+        },
+        "result": res,
+    }
+    safe_name = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff_-]+", "_", str(entry.get("title") or entry["projectId"]))[:48].strip("_") or "match"
+    raw_bytes = json.dumps(package, ensure_ascii=False, indent=2).encode("utf-8")
+    from urllib.parse import quote
+
+    fname_ascii = f"SpinLabPro_{entry['projectId']}.spinlab.json"
+    fname_utf8 = quote(f"SpinLabPro_{safe_name}.spinlab.json")
+    return Response(
+        content=raw_bytes,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"{fname_ascii}\"; filename*=UTF-8''{fname_utf8}",
+        },
+    )
+
+
+@app.post("/api/projects/import")
+async def api_import_project(request: Request):
+    """Import a portable .spinlab.json project (raw JSON body or multipart file upload), persist to memory, and auto-link local MP4 if present."""
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw_obj: Any = None
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        up = form.get("file")
+        if up is None:
+            raise HTTPException(status_code=400, detail="請選擇要匯入的 .spinlab.json 分析檔")
+        content = await up.read()
+        raw_obj = json.loads(content.decode("utf-8"))
+    else:
+        raw_obj = await request.json()
+
+    if not isinstance(raw_obj, dict):
+        raise HTTPException(status_code=400, detail="分析檔格式不正確（必須是 JSON 物件）")
+
+    # Support both wrapped {schema, project, result} format AND direct raw analysis result JSON
+    if isinstance(raw_obj.get("result"), dict):
+        proj_meta = raw_obj.get("project") if isinstance(raw_obj.get("project"), dict) else {}
+        res = dict(raw_obj["result"])
+    elif "rallies" in raw_obj:
+        proj_meta = {}
+        res = dict(raw_obj)
+    else:
+        raise HTTPException(status_code=400, detail="檔案缺少 SpinLab Pro 回合時間軸資料（rallies）")
+
+    yt_obj = res.get("youtube") if isinstance(res.get("youtube"), dict) else {}
+    yt_url = proj_meta.get("youtubeUrl") or yt_obj.get("url")
+    yt_id = proj_meta.get("youtubeId") or yt_obj.get("id") or extract_youtube_id(yt_url or "")
+    vid = proj_meta.get("videoId") or res.get("videoId")
+    title = proj_meta.get("title") or res.get("videoName") or yt_obj.get("title") or "匯入分析專案"
+    pid = f"yt_{yt_id}" if yt_id else (proj_meta.get("projectId") or (f"up_{vid}" if vid else f"imp_{uuid.uuid4().hex[:10]}"))
+
+    probe_entry = {"youtubeId": yt_id, "videoId": vid}
+    vpath, _ = _find_local_video_for_project(probe_entry)
+    saved_entry = _save_project_record(
+        res,
+        project_id=pid,
+        source_type="youtube" if yt_id else "imported",
+        title=title,
+        youtube_id=yt_id,
+        youtube_url=yt_url or (f"https://www.youtube.com/watch?v={yt_id}" if yt_id else None),
+        video_id=vid,
+        source_path=str(vpath) if vpath else None,
+    )
+    enriched, loaded_res = _load_project_by_id(saved_entry["projectId"])
+    return {"ok": True, "project": enriched, "result": loaded_res}
+
+
+@app.delete("/api/projects/{project_id}")
+def api_delete_project(project_id: str):
+    pid = _safe_project_id(project_id)
+    with PROJECTS_LOCK:
+        entries = _read_projects_index_unlocked()
+        kept = [e for e in entries if e.get("projectId") != pid]
+        _write_projects_index_unlocked(kept)
+    rfile = ANALYSES_DIR / f"proj_{pid}.json"
+    if rfile.exists():
+        try:
+            rfile.unlink()
+        except OSError:
+            pass
+    return {"ok": True, "deleted": pid}
 
 
 # ==========================================

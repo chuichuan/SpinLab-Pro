@@ -611,17 +611,41 @@ def resolve_match_player_identities(
 
 
 def infer_dominant_hand_from_evidence(
-    evidence: Dict[str, float],
+    evidence: Dict[str, Any],
+    *,
+    taught_hand: Optional[str] = None,
+    taught_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Infer a player's dominant racket hand ('left' | 'right') purely from skeleton + racket + impact evidence.
 
-    Expected keys in `evidence`:
-      - `blade_left`, `blade_right`: confidence-weighted racket blade detection hits near each wrist
-      - `impact_left`, `impact_right`: count of 25fps ball impacts where this wrist was closest
-      - `fast_swing_left`, `fast_swing_right`: high-velocity forward-swing displacement (>2.2 m/s toward table)
-      - `wrist_motion_left`, `wrist_motion_right`: total wrist displacement across active rallies
-      - `hand_hits_left`, `hand_hits_right`: RTMDet-Nano-Hand matches near each wrist
+    v4.0 Visibility-Normalized Unbiased Fusion:
+      In side-view broadcasts, the player on the right facing left has their LEFT (off-hand) arm closer
+      to the camera and visible on ~100% of frames, while their RIGHT (racket) arm is partially occluded
+      behind the torso on 35-45% of frames. Summing raw frame counts biases right-side players toward
+      'left-handed' (e.g. misclassifying right-handed Truls Moregard as left-handed!).
+
+      We eliminate occlusion bias by normalizing rates by per-hand visible frame counts (`vis_left`, `vis_right`)
+      and prioritizing occlusion-invariant signals:
+        1. 25fps ball-impact proximity (`impact_left`, `impact_right`) — near-100% racket specificity.
+        2. Per-visible-frame racket blade rate (`blade_left / vis_left`) + blade count.
+        3. P90 peak horizontal toward-table swing speed (`peak_speed_p90_left`, `peak_speed_p90_right`) —
+           racket arm explodes 2-3x faster than balance off-hand regardless of occlusion count AND ignores
+           vertical serve-toss motion!
+        4. Per-visible-frame horizontal fast-swing rate (`h_swing_left / vis_left`).
+        5. Per-visible-frame racket-extension & active rally wrist speed (instead of raw unnormalized motion!).
     """
+    if taught_hand in ("left", "right"):
+        zh_hand = "左手持拍" if taught_hand == "left" else "右手持拍"
+        src = taught_label or "使用者已教學記憶"
+        return {
+            "dominantHand": taught_hand,
+            "dominantHandLabel": zh_hand,
+            "confidence": 1.0,
+            "evidenceText": f"🎓 {src}（AI 已永久記住此選手慣用手）",
+            "source": "user_taught",
+            "scores": {"left": 100.0 if taught_hand == "left" else 0.0, "right": 100.0 if taught_hand == "right" else 0.0},
+        }
+
     l_blade = float(evidence.get("blade_left", 0.0))
     r_blade = float(evidence.get("blade_right", 0.0))
     l_imp = float(evidence.get("impact_left", 0.0))
@@ -633,9 +657,57 @@ def infer_dominant_hand_from_evidence(
     l_hand = float(evidence.get("hand_hits_left", 0.0))
     r_hand = float(evidence.get("hand_hits_right", 0.0))
 
-    # Multi-cue weighted fusion (ball-impact proximity & racket blade detections carry highest specificity!)
-    l_score = l_imp * 40.0 + l_blade * 28.0 + l_fast * 2.4 + l_mot * 0.65 + l_hand * 5.0
-    r_score = r_imp * 40.0 + r_blade * 28.0 + r_fast * 2.4 + r_mot * 0.65 + r_hand * 5.0
+    # v4.0 occlusion-invariant / visibility-normalized cues
+    vis_l = float(evidence.get("vis_left", 0.0))
+    vis_r = float(evidence.get("vis_right", 0.0))
+    p90_l = float(evidence.get("peak_speed_p90_left", 0.0))
+    p90_r = float(evidence.get("peak_speed_p90_right", 0.0))
+    ext_l = float(evidence.get("racket_ext_left", 0.0))
+    ext_r = float(evidence.get("racket_ext_right", 0.0))
+
+    has_vis = (vis_l >= 4.0 or vis_r >= 4.0)
+    if has_vis:
+        vl = max(6.0, vis_l)
+        vr = max(6.0, vis_r)
+        # Visibility-normalized rates (scale ~0..1 -> multiplied into comparable score units)
+        blade_rate_l = (l_blade / vl) * 140.0
+        blade_rate_r = (r_blade / vr) * 140.0
+        fast_rate_l = (l_fast / vl) * 45.0
+        fast_rate_r = (r_fast / vr) * 45.0
+        mot_rate_l = (l_mot / vl) * 18.0
+        mot_rate_r = (r_mot / vr) * 18.0
+        hand_rate_l = (l_hand / vl) * 28.0
+        hand_rate_r = (r_hand / vr) * 28.0
+        # P90 peak horizontal toward-table speed (m/s or normalized/s) — completely occlusion-invariant!
+        p90_score_l = p90_l * 24.0
+        p90_score_r = p90_r * 24.0
+        ext_score_l = ext_l * 16.0
+        ext_score_r = ext_r * 16.0
+
+        l_score = (
+            l_imp * 55.0
+            + blade_rate_l
+            + l_blade * 10.0
+            + p90_score_l
+            + fast_rate_l
+            + ext_score_l
+            + mot_rate_l
+            + hand_rate_l
+        )
+        r_score = (
+            r_imp * 55.0
+            + blade_rate_r
+            + r_blade * 10.0
+            + p90_score_r
+            + fast_rate_r
+            + ext_score_r
+            + mot_rate_r
+            + hand_rate_r
+        )
+    else:
+        # Backward-compatible mode when only aggregate legacy keys are supplied
+        l_score = l_imp * 48.0 + l_blade * 32.0 + p90_l * 22.0 + l_fast * 2.6 + l_mot * 0.55 + l_hand * 4.0
+        r_score = r_imp * 48.0 + r_blade * 32.0 + p90_r * 22.0 + r_fast * 2.6 + r_mot * 0.55 + r_hand * 4.0
 
     tot = l_score + r_score
     if tot < 1e-3:
@@ -644,27 +716,32 @@ def infer_dominant_hand_from_evidence(
             "dominantHandLabel": "右手持拍（樣本待累積）",
             "confidence": 0.50,
             "evidenceText": "尚無足夠骨架與球拍影格",
+            "source": "default_prior",
             "scores": {"left": 0.0, "right": 0.0},
         }
 
-    # Slight natural prior only when scores are virtually tied (within 2%)
-    dom = "left" if l_score > r_score * 1.02 else "right"
+    # Population prior: ~88% of table tennis players are right-handed, so require a meaningful margin (+8%)
+    # before calling left-handed when evidence is close/noisy!
+    dom = "left" if l_score > r_score * 1.08 else "right"
     win_s = l_score if dom == "left" else r_score
-    lose_s = r_score if dom == "left" else l_score
     ratio = win_s / max(1e-6, tot)
-    # Map ratio [0.5 .. 1.0] into calibrated confidence [0.55 .. 0.99]
     conf = round(min(0.99, max(0.55, 0.50 + (ratio - 0.50) * 0.98)), 2)
 
     parts: List[str] = []
     win_blade = l_blade if dom == "left" else r_blade
     win_imp = l_imp if dom == "left" else r_imp
+    win_p90 = p90_l if dom == "left" else p90_r
     win_fast = l_fast if dom == "left" else r_fast
     if win_imp >= 1.0:
         parts.append(f"擊球點貼近 {int(round(win_imp))} 次")
     if win_blade >= 1.0:
         parts.append(f"球拍膠皮辨識 {int(round(win_blade))} 次")
-    if win_fast > 5.0:
+    if win_p90 >= 1.2:
+        parts.append(f"P90 爆發揮拍主導")
+    elif win_fast > 5.0:
         parts.append("高速揮拍主導")
+    if has_vis:
+        parts.append("遮擋率校正")
     if not parts:
         parts.append("手腕活動幅度主導")
 
@@ -675,5 +752,118 @@ def infer_dominant_hand_from_evidence(
         "dominantHandLabel": zh_hand,
         "confidence": conf,
         "evidenceText": ev_text,
+        "source": "ai_auto_unbiased",
         "scores": {"left": round(l_score, 1), "right": round(r_score, 1)},
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Persistent AI Teaching Memory (ai_teaching_memory.json)
+# Remembers user corrections forever across matches:
+#   - Player dominant hand (by player name, e.g. "TRULS MOREGARD" -> right)
+#   - Table surface Lab color + 4-corner quad prior (by video/source key & default)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _norm_player_key(name: str) -> str:
+    s = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", (name or "").strip().lower()).strip()
+    return s
+
+
+def _is_generic_player_name(name: str) -> bool:
+    n = _norm_player_key(name)
+    return (not n) or n in (
+        "a", "b", "player", "player a", "player b",
+        "選手 a", "選手 b", "選手a", "選手b",
+        "左側選手", "右側選手", "近端選手", "遠端選手",
+    )
+
+
+def get_teaching_memory_path(data_dir: Any) -> Any:
+    from pathlib import Path
+    return Path(data_dir) / "ai_teaching_memory.json"
+
+
+def load_teaching_memory(data_dir: Any) -> Dict[str, Any]:
+    import json
+    path = get_teaching_memory_path(data_dir)
+    empty = {"version": "4.0", "playerHandedness": {}, "tablePriors": {}, "correctionsCount": 0}
+    if not path.exists():
+        return empty
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return empty
+        data.setdefault("version", "4.0")
+        data.setdefault("playerHandedness", {})
+        data.setdefault("tablePriors", {})
+        data.setdefault("correctionsCount", 0)
+        return data
+    except Exception:
+        return empty
+
+
+def save_teaching_memory(data_dir: Any, memory: Dict[str, Any]) -> None:
+    import json
+    path = get_teaching_memory_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(memory, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_handedness_teaching(data_dir: Any, player_name: str, hand: str) -> Dict[str, Any]:
+    import time
+    mem = load_teaching_memory(data_dir)
+    if hand not in ("left", "right") or _is_generic_player_name(player_name):
+        return mem
+    key = _norm_player_key(player_name)
+    mem["playerHandedness"][key] = {
+        "hand": hand,
+        "displayName": player_name.strip(),
+        "updatedAt": int(time.time()),
+    }
+    mem["correctionsCount"] = int(mem.get("correctionsCount", 0)) + 1
+    save_teaching_memory(data_dir, mem)
+    return mem
+
+
+def lookup_taught_handedness(data_dir: Any, player_name: str) -> Optional[Dict[str, Any]]:
+    if _is_generic_player_name(player_name):
+        return None
+    mem = load_teaching_memory(data_dir)
+    table = mem.get("playerHandedness") or {}
+    key = _norm_player_key(player_name)
+    if key in table:
+        return table[key]
+    # Fuzzy token overlap (e.g. "TRULS MOREGARD" matches "MOREGARD" or "T. MOREGARD")
+    tokens = [t for t in key.split() if len(t) >= 3]
+    for k, rec in table.items():
+        ktoks = [t for t in k.split() if len(t) >= 3]
+        if tokens and ktoks and (set(tokens) & set(ktoks)):
+            # Require surname/longest token match to avoid colliding short initials
+            longest_q = max(tokens, key=len)
+            longest_k = max(ktoks, key=len)
+            if longest_q == longest_k or longest_q in ktoks or longest_k in tokens:
+                return rec
+    return None
+
+
+def save_table_prior_teaching(data_dir: Any, source_key: str, prior: Dict[str, Any]) -> Dict[str, Any]:
+    import time
+    mem = load_teaching_memory(data_dir)
+    clean_key = (source_key or "default").strip()[:120]
+    rec = dict(prior)
+    rec["updatedAt"] = int(time.time())
+    mem["tablePriors"][clean_key] = rec
+    mem["correctionsCount"] = int(mem.get("correctionsCount", 0)) + 1
+    save_teaching_memory(data_dir, mem)
+    return mem
+
+
+def lookup_table_prior(data_dir: Any, source_key: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    mem = load_teaching_memory(data_dir)
+    priors = mem.get("tablePriors") or {}
+    if source_key and source_key.strip()[:120] in priors:
+        return priors[source_key.strip()[:120]]
+    return None
+

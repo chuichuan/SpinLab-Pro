@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for SpinLab Pro 3.0 — Windows x64 Portable Folder Edition (Fast Startup)."""
+"""PyInstaller spec for SpinLab Pro 4.0 — Windows x64 Portable Folder Edition (Fast Startup)."""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -15,6 +15,9 @@ binaries = []
 hiddenimports = [
     "main",
     "analyzer",
+    "hw_scheduler",
+    "table_tracker",
+    "stroke_classifier",
     "scoreboard_ocr",
     "replay_detector",
     "wtt_catalog",
@@ -111,7 +114,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="SpinLabPro3",
+    name="SpinLabPro4",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -127,5 +130,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="SpinLabPro3",
+    name="SpinLabPro4",
 )

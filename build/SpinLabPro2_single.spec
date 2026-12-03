@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for SpinLab Pro 3.0 — Windows x64 Single-File Standalone EXE."""
+"""PyInstaller spec for SpinLab Pro 4.0 — Windows x64 Single-File Standalone EXE."""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -15,6 +15,9 @@ binaries = []
 hiddenimports = [
     "main",
     "analyzer",
+    "hw_scheduler",
+    "table_tracker",
+    "stroke_classifier",
     "scoreboard_ocr",
     "replay_detector",
     "wtt_catalog",
@@ -111,7 +114,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="SpinLabPro3-Single",
+    name="SpinLabPro4-Single",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpinLab Pro 3.2 — 整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與純球桌快看</title>
-  <meta name="description" content="整場 30-90+ 分鐘無上限一鍵完整分析：ITTF 每局／決勝局 5 分換邊＋球衣 Re-ID 鎖定 AB 身分、骨架與球拍自動判別左右手（免手動選）、只看正中球桌對決快看與分析記憶庫。" />
+  <title>SpinLab Pro 4.0 — 動態四點球桌・每局並行・9 技動作即時戰況與互動教學</title>
+  <meta name="description" content="動態四點球桌鎖定＋先切純球桌＋每局多線並行分析：即時右側戰況面板（誰發球、球速、旋轉、落點、正反手切/削/擰/撕/拉/殺/挑/防），支援互動教 AI 修正球桌與慣用手。" />
   <script src="/static/vendor/tailwindcss.min.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
   <script src="/static/vendor/lucide.min.js"></script>
@@ -30,22 +30,22 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- Top Broadcast Studio Header (Clean v3.2 Full-Match + ITTF Side-Swap + Auto Handedness) -->
+  <!-- Top Broadcast Studio Header (SpinLab Pro 4.0) -->
   <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/92 backdrop-blur-md">
     <div class="max-w-[1480px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
-        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-emerald-500 flex items-center justify-center shadow-lg shadow-cyan-500/20 shrink-0">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-fuchsia-500 via-cyan-400 to-emerald-500 flex items-center justify-center shadow-lg shadow-cyan-500/20 shrink-0">
           <i data-lucide="activity" class="w-4 h-4 text-slate-950 stroke-[2.5]"></i>
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.2</h1>
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 4.0</h1>
             <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-              待命 · 貼上網址或上傳影片即整場分析
+              待命 · 貼上網址或上傳影片即整場並行分析
             </span>
           </div>
-          <p class="text-[11px] text-slate-400 truncate">整場無上限實測 · ITTF 換邊＋球衣 Re-ID 鎖定 AB · 骨架自動判別左右手 · 只看正中球桌對決快看</p>
+          <p class="text-[11px] text-slate-400 truncate">動態四點球桌＋中網鎖定 · 先切純球桌再每局多線並行 · 即時右側 9 技戰況面板 · 互動教 AI 修正記憶</p>
         </div>
       </div>
 
@@ -88,11 +88,11 @@
           />
         </div>
         <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-          <button id="btn-oneclick-analyze" type="button" class="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer" title="一鍵完整分析（下載HD → 骨架/手/球拍 → 25fps球軌彈跳 → 純球桌對決切割 → AI戰略教練；完成自動發出提示音與通知）">
+          <button id="btn-oneclick-analyze" type="button" class="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer" title="一鍵完整分析（下載HD → 先切純球桌 → 每局並行球桌/球軌/骨架/9技動作 → AI戰略教練）">
             <i data-lucide="zap" class="w-3.5 h-3.5 fill-current"></i>
             <span id="btn-oneclick-label">一鍵完整分析</span>
           </button>
-          <button id="btn-force-reanalyze" type="button" class="hidden inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer" title="忽略快取，依目前球桌校正與參數強制重新跑完整分析">
+          <button id="btn-force-reanalyze" type="button" class="hidden inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer" title="忽略快取，依目前球桌四點與教學記憶強制重新跑完整分析">
             <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-cyan-400"></i>
             <span>強制重跑</span>
           </button>
@@ -137,7 +137,7 @@
     <div class="max-w-[1480px] mx-auto px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
-        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200 truncate">正在背景執行一鍵完整分析（完成後將發出提示音與通知，您可以先忙其他事再回來檢閱）...</span>
+        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200 truncate">正在背景執行 v4.0 先切純球桌＋每局並行深度分析...</span>
       </div>
       <div class="flex items-center gap-3 w-full sm:w-80 shrink-0">
         <div class="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
@@ -236,7 +236,7 @@
       </div>
     </div>
 
-    <!-- Top Studio Grid: Video Stage (7 cols) + KPI & AI Settings (5 cols) -->
+    <!-- Top Studio Grid: Video Stage (7 cols) + Right-Side Live Match Telemetry & Teach AI (5 cols) -->
     <section class="grid grid-cols-1 xl:grid-cols-12 gap-4">
 
       <!-- Left: Multi-Source Video Player & Dual-Track Timeline -->
@@ -246,21 +246,21 @@
           <div id="stage-container" class="relative w-full aspect-video bg-slate-950 select-none overflow-hidden">
             <!-- 1. HTML5 Video Player (YouTube HD Cache & Local Uploads) -->
             <video id="main-video" class="hidden w-full h-full object-contain bg-black" playsinline crossorigin="anonymous"></video>
-            <!-- 2. YouTube IFrame Player Container (for imported YouTube timestamps or stream fallback) -->
+            <!-- 2. YouTube IFrame Player Container -->
             <div id="yt-player-wrapper" class="hidden absolute inset-0 w-full h-full bg-black">
               <div id="yt-player-mount" class="w-full h-full"></div>
             </div>
-            <!-- 3. Computer Vision Overlay Canvas (always on top, pointer-events-none unless calibrating) -->
+            <!-- 3. Computer Vision Overlay Canvas (Dynamic Table Quad + Net + Focused Ball + Skeletons + 4-Corner Editor) -->
             <canvas id="overlay-canvas" class="absolute inset-0 w-full h-full pointer-events-none z-10"></canvas>
 
             <!-- 4. Clean Empty-Stage Launch Overlay (Zero Virtual Demos!) -->
             <div id="stage-empty-welcome" class="absolute inset-0 z-20 flex flex-col items-center justify-center p-5 sm:p-8 text-center bg-gradient-to-br from-slate-950 via-slate-900/95 to-slate-950">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400/20 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center mb-3 shadow-lg shadow-cyan-500/10">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-500/20 via-cyan-400/20 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center mb-3 shadow-lg shadow-cyan-500/10">
                 <i data-lucide="zap" class="w-6 h-6 text-emerald-400"></i>
               </div>
-              <h2 class="text-base sm:text-lg font-bold text-white tracking-tight">SpinLab Pro 3.1 — 一鍵完整實測分析</h2>
+              <h2 class="text-base sm:text-lg font-bold text-white tracking-tight">SpinLab Pro 4.0 — 動態四點球桌・每局並行・9 技實測</h2>
               <p class="text-xs text-slate-400 mt-1 max-w-md leading-relaxed">
-                已移除全部虛擬示範！貼上 YouTube 網址、拖放本機比賽影片，或直接匯入 <code class="text-cyan-300">.spinlab.json</code> 分析檔；完整分析完成會發出通知，並直接切換「只看正中球桌對決」快速檢閱。
+                貼上 YouTube 網址、拖放本機影片或匯入 <code class="text-cyan-300">.spinlab.json</code>；自動先切純球桌再多線並行每局，即時在右側顯示誰發球、球速旋轉與正反手切／削／擰／撕／拉動作！
               </p>
               <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button id="btn-welcome-upload" type="button" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer">
@@ -282,14 +282,14 @@
               </div>
             </div>
 
-            <!-- 5. Imported-Local-Project Video Link Overlay (only when imported JSON has no YouTube & no local MP4 yet) -->
+            <!-- 5. Imported-Local-Project Video Link Overlay -->
             <div id="stage-link-video-banner" class="hidden absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center bg-slate-950/92">
               <div class="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center mb-2.5">
                 <i data-lucide="file-check-2" class="w-5 h-5 text-cyan-300"></i>
               </div>
               <h3 id="link-video-title" class="text-sm font-bold text-white">已匯入分析時間點與完整戰術統計！</h3>
               <p class="text-xs text-slate-400 mt-1 max-w-md">
-                下方時間軸、回合清單、落點熱區與 AI 戰略教練室皆已完整載入。若想同步檢視影片畫面與骨架／球軌疊加，請選取本機原始影片檔：
+                下方時間軸、回合清單、落點熱區與 AI 戰略教練室皆已完整載入。若想同步檢視影片畫面與四點球桌／骨架／球軌疊加，請選取本機原始影片檔：
               </p>
               <button id="btn-stage-link-video" type="button" class="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition cursor-pointer">
                 <i data-lucide="link" class="w-3.5 h-3.5"></i>
@@ -318,11 +318,12 @@
               <span id="video-filename-label" class="truncate">尚未載入影片</span>
             </div>
 
-            <!-- ROI Calibration Helper Notice -->
-            <div id="roi-edit-banner" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-amber-500 text-slate-950 text-xs font-bold shadow-xl flex items-center gap-2 whitespace-nowrap">
+            <!-- ROI / 4-Corner Table Quad Interactive Teaching Banner -->
+            <div id="roi-edit-banner" class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-fuchsia-600 text-white text-xs font-bold shadow-xl flex items-center gap-2 whitespace-nowrap border border-fuchsia-300/60">
               <i data-lucide="crosshair" class="w-3.5 h-3.5"></i>
-              <span id="roi-edit-text">在畫面上拖曳框選「球桌範圍」，完成後點擊結束校正</span>
-              <button id="btn-roi-done" type="button" class="ml-1 px-2.5 py-0.5 rounded-full bg-slate-950 text-amber-300 text-[11px] pointer-events-auto cursor-pointer">完成</button>
+              <span id="roi-edit-text">拖曳 ①左上 ②右上 ③右下 ④左下 四個角點對準球桌四個邊角</span>
+              <button id="btn-roi-done" type="button" class="ml-1 px-2.5 py-0.5 rounded-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-extrabold pointer-events-auto cursor-pointer">✅ 套用並教 AI 記住</button>
+              <button id="btn-roi-cancel" type="button" class="px-2 py-0.5 rounded-full bg-slate-950/80 text-slate-200 text-[11px] pointer-events-auto cursor-pointer">取消</button>
             </div>
           </div>
 
@@ -418,113 +419,291 @@
         </div>
       </div>
 
-      <!-- Right: KPI Cards + AI Multi-Angle & Calibration Controls -->
+      <!-- Right Sidebar: Prominent Real-Time Match Telemetry HUD + Interactive Teach AI + KPI & Calibration -->
       <div class="xl:col-span-5 flex flex-col gap-3">
-        <!-- 4 KPI Cards -->
-        <div class="grid grid-cols-2 gap-2.5">
-          <div class="studio-card rounded-xl p-3">
-            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>實戰回合 / AI 排除重播</span>
-              <i data-lucide="shield-check" class="w-3.5 h-3.5 text-cyan-400"></i>
-            </div>
-            <div class="flex items-baseline gap-1.5 tabular-nums flex-wrap">
-              <span id="kpi-rallies" class="text-xl font-bold text-white font-mono">0</span>
-              <span class="text-xs text-slate-400">回合</span>
-              <span class="text-slate-600">·</span>
-              <span id="kpi-replays-filtered" class="text-xs font-semibold text-rose-400 font-mono">過濾 0 重播</span>
-            </div>
-          </div>
 
-          <div class="studio-card rounded-xl p-3">
-            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>估算最高 / 平均球速</span>
-              <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-400"></i>
-            </div>
-            <div class="flex items-baseline gap-1.5 tabular-nums">
-              <span id="kpi-peak-speed" class="text-xl font-bold text-white font-mono">0</span>
-              <span class="text-[11px] text-slate-400">km/h</span>
-              <span class="text-slate-600">/</span>
-              <span id="kpi-avg-speed" class="text-sm font-semibold text-amber-300 font-mono">0</span>
-            </div>
-          </div>
-
-          <div class="studio-card rounded-xl p-3">
-            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span id="kpi-win-title">綜合得分率</span>
-              <i data-lucide="trophy" class="w-3.5 h-3.5 text-emerald-400"></i>
-            </div>
-            <div class="flex items-baseline gap-2 tabular-nums">
-              <span id="kpi-win-rate" class="text-xl font-bold text-emerald-400 font-mono">--</span>
-              <span id="kpi-win-loss" class="text-xs text-slate-400 font-mono">0勝 0負</span>
-            </div>
-          </div>
-
-          <div class="studio-card rounded-xl p-3">
-            <div class="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>主轉播機位 / 平均板數</span>
-              <i data-lucide="video" class="w-3.5 h-3.5 text-cyan-400"></i>
-            </div>
-            <div class="flex items-baseline gap-1.5 tabular-nums">
-              <span id="kpi-main-cam" class="text-xl font-bold text-white font-mono">--</span>
-              <span class="text-slate-600">·</span>
-              <span id="kpi-avg-strokes" class="text-sm font-semibold text-cyan-300 font-mono">0.0</span>
-              <span class="text-[11px] text-slate-400">板</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Multi-Angle Broadcast AI & Calibration Panel -->
-        <div class="studio-card rounded-xl p-3.5 space-y-3 flex-1">
+        <!-- 1. LIVE REAL-TIME MATCH TELEMETRY PANEL (Always right beside the video!) -->
+        <div id="live-telemetry-panel" class="studio-card rounded-xl p-3 border border-cyan-500/35 bg-gradient-to-b from-slate-900/95 to-slate-950/95 space-y-2.5">
+          <!-- Panel Header: Live Status + Table Lock + Hardware Parallel Badge -->
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-              <i data-lucide="sliders" class="w-3.5 h-3.5 text-cyan-400"></i>
-              <span>AI 轉播視覺與區域校正</span>
-            </h2>
             <div class="flex items-center gap-1.5">
-              <button id="btn-calibrate-roi" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition cursor-pointer">
-                <i data-lucide="crop" class="w-3 h-3"></i>
-                <span>球桌區域</span>
-              </button>
-              <button id="btn-calibrate-sb" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 transition cursor-pointer" title="手動框選影片中的轉播計分板位置（預設自動定位 WTT 左下計分板）">
-                <i data-lucide="scan-text" class="w-3 h-3"></i>
-                <span>計分板 OCR 框</span>
-              </button>
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <h2 class="text-xs font-extrabold tracking-wide text-white">即時戰況與動作分析</h2>
+              <span id="live-table-lock-badge" class="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/35 text-[10px] font-mono">球桌待鎖定</span>
+            </div>
+            <span id="live-hw-plan-badge" class="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300 border border-slate-700 text-[10px] font-mono">⚡ 硬體自動排程</span>
+          </div>
+
+          <!-- Court Side & Active Server Live Bar (Left vs Right, Swap-Aware!) -->
+          <div class="grid grid-cols-11 items-center gap-1.5 rounded-lg bg-slate-950/90 border border-slate-800 p-2">
+            <div id="live-left-card" class="col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 transition">
+              <div class="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                <span id="live-left-pos-lbl">左側站位</span>
+                <span id="live-left-serve-badge" class="hidden px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">🟡 發球</span>
+              </div>
+              <div class="flex items-center gap-1.5 mt-0.5">
+                <span id="live-left-jersey" class="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0" style="background:#38bdf8"></span>
+                <span id="live-left-name" class="text-xs font-bold text-white truncate">選手 A</span>
+              </div>
+              <div id="live-left-hand" class="text-[10px] text-cyan-300 truncate mt-0.5">自動識別持拍手</div>
+            </div>
+
+            <div class="col-span-1 flex flex-col items-center justify-center text-center">
+              <span id="live-game-pill" class="text-[10px] font-mono font-bold text-amber-300">G1</span>
+              <span id="live-swap-tag" class="hidden mt-0.5 px-1 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/40 text-[9px] font-bold">換邊</span>
+              <span class="text-[10px] text-slate-500 mt-0.5">VS</span>
+            </div>
+
+            <div id="live-right-card" class="col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 text-right transition">
+              <div class="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                <span id="live-right-serve-badge" class="hidden px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">🟡 發球</span>
+                <span id="live-right-pos-lbl" class="ml-auto">右側站位</span>
+              </div>
+              <div class="flex items-center justify-end gap-1.5 mt-0.5">
+                <span id="live-right-name" class="text-xs font-bold text-white truncate">選手 B</span>
+                <span id="live-right-jersey" class="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0" style="background:#f59e0b"></span>
+              </div>
+              <div id="live-right-hand" class="text-[10px] text-amber-300 truncate mt-0.5">自動識別持拍手</div>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-2.5">
-            <div>
-              <label for="select-table-orientation" class="block text-[11px] text-slate-400 mb-1">球桌拍攝視角（自動偵測短/長球）</label>
-              <select id="select-table-orientation" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
-                <option value="auto">自動判斷（轉播＝橫向 / 自拍＝直向）</option>
-                <option value="horizontal_wtt">WTT 橫向（左右對打・中網垂直）</option>
-                <option value="vertical_club">自拍直向（上下對打・中網水平）</option>
-              </select>
+          <!-- Live Ball Speed / Spin / Placement / Net Clearance / Contact Timing Strip -->
+          <div class="grid grid-cols-4 gap-1.5 text-center">
+            <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-1.5 py-1.5">
+              <div class="text-[10px] text-slate-400">即時球速</div>
+              <div id="live-ball-speed" class="text-sm font-extrabold font-mono text-cyan-300 tabular-nums">--</div>
             </div>
-            <div>
-              <span class="block text-[11px] text-slate-400 mb-1">慣用手・球衣・換邊（骨架自動識別）</span>
-              <div id="auto-identity-panel" class="w-full rounded-lg bg-slate-950/90 border border-cyan-500/35 text-[11px] text-cyan-200 px-2.5 py-1.5 leading-snug">
-                待分析 · 免手動選左右手（自動套用每局／決勝局 5 分換邊）
+            <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-1.5 py-1.5">
+              <div class="text-[10px] text-slate-400">球路旋轉</div>
+              <div id="live-ball-spin" class="text-[11px] font-bold text-emerald-300 truncate mt-0.5">--</div>
+            </div>
+            <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-1.5 py-1.5">
+              <div class="text-[10px] text-slate-400">著台落點</div>
+              <div id="live-ball-zone" class="text-[11px] font-bold text-amber-300 truncate mt-0.5">--</div>
+            </div>
+            <div class="rounded-lg bg-slate-950/90 border border-slate-800 px-1.5 py-1.5">
+              <div class="text-[10px] text-slate-400">過網 / 時機</div>
+              <div id="live-ball-net-timing" class="text-[11px] font-mono font-bold text-fuchsia-300 truncate mt-0.5">--</div>
+            </div>
+          </div>
+
+          <!-- Live Dual-Player Skeleton Action & 9-Technique Classifier (發/擰/撕/拉/殺/切/削/挑/防 + 正反手!) -->
+          <div class="grid grid-cols-2 gap-2">
+            <!-- Player A Live Action -->
+            <div class="rounded-lg bg-slate-950/90 border border-cyan-500/30 p-2 space-y-1">
+              <div class="flex items-center justify-between gap-1">
+                <span id="live-act-a-name" class="text-[11px] font-bold text-cyan-300 truncate">選手 A 動作</span>
+                <span id="live-act-a-stance" class="text-[10px] font-mono text-slate-400">--</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span id="live-act-a-cat" class="w-7 h-7 rounded-lg bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-extrabold text-sm flex items-center justify-center shrink-0">--</span>
+                <div class="min-w-0">
+                  <div id="live-act-a-tech" class="text-xs font-extrabold text-white truncate">待揮拍偵測</div>
+                  <div id="live-act-a-metrics" class="text-[10px] font-mono text-slate-400 truncate">拍速 -- · 膝 --° 肘 --°</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Player B Live Action -->
+            <div class="rounded-lg bg-slate-950/90 border border-amber-500/30 p-2 space-y-1">
+              <div class="flex items-center justify-between gap-1">
+                <span id="live-act-b-name" class="text-[11px] font-bold text-amber-300 truncate">選手 B 動作</span>
+                <span id="live-act-b-stance" class="text-[10px] font-mono text-slate-400">--</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span id="live-act-b-cat" class="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 font-extrabold text-sm flex items-center justify-center shrink-0">--</span>
+                <div class="min-w-0">
+                  <div id="live-act-b-tech" class="text-xs font-extrabold text-white truncate">待揮拍偵測</div>
+                  <div id="live-act-b-metrics" class="text-[10px] font-mono text-slate-400 truncate">拍速 -- · 膝 --° 肘 --°</div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-3 pt-0.5">
+          <!-- Current Rally Stroke-by-Stroke Sequence Strip -->
+          <div class="rounded-lg bg-slate-950/80 border border-slate-800/90 px-2.5 py-1.5">
+            <div class="flex items-center justify-between text-[10px] text-slate-400 mb-1">
+              <span>本回合逐板技術序列（切・削・擰・撕・拉・殺・挑・防・發）</span>
+              <span id="live-rally-tag" class="font-mono text-cyan-300">回合 --</span>
+            </div>
+            <div id="live-rally-stroke-seq" class="flex items-center gap-1 overflow-x-auto chip-scroll pb-0.5 text-[11px] text-slate-400">
+              <span>播放或點選任一回合，即時顯示雙方逐板正反手技術動作</span>
+            </div>
+          </div>
+
+          <!-- 2. INTERACTIVE AI TEACHING & CORRECTION BAR (不對時怎麼辦？一鍵教 AI 永久記住!) -->
+          <div id="teach-ai-panel" class="pt-2 border-t border-slate-800/90 space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-bold text-fuchsia-300 flex items-center gap-1">
+                <span>🎓 發現不對？一鍵教 AI 修正並記憶：</span>
+              </span>
+              <span id="teach-memory-summary" class="text-[10px] font-mono text-slate-400">記憶庫：0 選手 / 0 球桌</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button id="btn-teach-table-quad" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-fuchsia-600/25 hover:bg-fuchsia-500/35 text-fuchsia-200 border border-fuchsia-500/50 transition cursor-pointer" title="直接在畫面上拖曳球桌四個角點，讓 AI 學習球桌顏色與透視範圍">
+                <span>📐 修正球桌四點</span>
+              </button>
+              <button id="btn-teach-flip-a" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/40 transition cursor-pointer" title="立即反轉選手 A 慣用手（左⇄右），並永久寫入 AI 選手記憶庫">
+                <span id="lbl-teach-flip-a">✋ A 左⇄右</span>
+              </button>
+              <button id="btn-teach-flip-b" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 transition cursor-pointer" title="立即反轉選手 B 慣用手（左⇄右），並永久寫入 AI 選手記憶庫">
+                <span id="lbl-teach-flip-b">✋ B 左⇄右</span>
+              </button>
+              <button id="btn-teach-swap-sides" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/45 transition cursor-pointer" title="將目前這一局的 A/B 左右站位互換並重算落點">
+                <span>🔄 本局 A/B 換邊</span>
+              </button>
+              <button id="btn-teach-non-table" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 transition cursor-pointer" title="將目前誤判為比賽回合的重播／特寫排除出統計">
+                <span>🚫 此段非主球桌</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Compact 4 KPI Summary Cards -->
+        <div class="grid grid-cols-2 gap-2">
+          <div class="studio-card rounded-xl p-2.5">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-0.5">
+              <span>實戰回合 / 排除重播</span>
+              <i data-lucide="shield-check" class="w-3.5 h-3.5 text-cyan-400"></i>
+            </div>
+            <div class="flex items-baseline gap-1.5 tabular-nums flex-wrap">
+              <span id="kpi-rallies" class="text-lg font-bold text-white font-mono">0</span>
+              <span class="text-[11px] text-slate-400">回合</span>
+              <span class="text-slate-600">·</span>
+              <span id="kpi-replays-filtered" class="text-[11px] font-semibold text-rose-400 font-mono">過濾 0 重播</span>
+            </div>
+          </div>
+
+          <div class="studio-card rounded-xl p-2.5">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-0.5">
+              <span>最高 / 平均球速</span>
+              <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-400"></i>
+            </div>
+            <div class="flex items-baseline gap-1.5 tabular-nums">
+              <span id="kpi-peak-speed" class="text-lg font-bold text-white font-mono">0</span>
+              <span class="text-[10px] text-slate-400">km/h</span>
+              <span class="text-slate-600">/</span>
+              <span id="kpi-avg-speed" class="text-xs font-semibold text-amber-300 font-mono">0</span>
+            </div>
+          </div>
+
+          <div class="studio-card rounded-xl p-2.5">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-0.5">
+              <span id="kpi-win-title">綜合得分率</span>
+              <i data-lucide="trophy" class="w-3.5 h-3.5 text-emerald-400"></i>
+            </div>
+            <div class="flex items-baseline gap-2 tabular-nums">
+              <span id="kpi-win-rate" class="text-lg font-bold text-emerald-400 font-mono">--</span>
+              <span id="kpi-win-loss" class="text-[11px] text-slate-400 font-mono">0勝 0負</span>
+            </div>
+          </div>
+
+          <div class="studio-card rounded-xl p-2.5">
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-0.5">
+              <span>主轉播 / 平均板數</span>
+              <i data-lucide="video" class="w-3.5 h-3.5 text-cyan-400"></i>
+            </div>
+            <div class="flex items-baseline gap-1.5 tabular-nums">
+              <span id="kpi-main-cam" class="text-lg font-bold text-white font-mono">--</span>
+              <span class="text-slate-600">·</span>
+              <span id="kpi-avg-strokes" class="text-xs font-semibold text-cyan-300 font-mono">0.0</span>
+              <span class="text-[10px] text-slate-400">板</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. AI Multi-Angle Visual Overlay Toggles & Calibration Settings -->
+        <div class="studio-card rounded-xl p-3 space-y-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+              <i data-lucide="sliders" class="w-3.5 h-3.5 text-cyan-400"></i>
+              <span>圖層顯示與進階設定</span>
+            </h2>
+            <div class="flex items-center gap-1.5">
+              <button id="btn-calibrate-roi" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-fuchsia-300 border border-slate-700 transition cursor-pointer">
+                <i data-lucide="crop" class="w-3 h-3"></i>
+                <span>四點球桌</span>
+              </button>
+              <button id="btn-calibrate-sb" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 transition cursor-pointer" title="手動框選影片中的轉播計分板位置">
+                <i data-lucide="scan-text" class="w-3 h-3"></i>
+                <span>計分板框</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Visual Overlay Toggles -->
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-1.5">
+              <span class="text-[11px] text-slate-400">畫面疊加圖層（球桌四點＋中網＋骨架＋物理連續球軌）</span>
+              <span id="overlay-track-status" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">待命</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
+              <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-fuchsia-500/35 cursor-pointer hover:border-fuchsia-400">
+                <input id="toggle-grid" type="checkbox" checked class="rounded border-slate-600 text-fuchsia-500 focus:ring-0" />
+                <span class="text-fuchsia-200 font-medium">球桌四點＋中網</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-cyan-500/30 cursor-pointer hover:border-cyan-400">
+                <input id="toggle-skeleton" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-cyan-200 font-medium">雙人骨架</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-amber-500/30 cursor-pointer hover:border-amber-400">
+                <input id="toggle-racket" type="checkbox" checked class="rounded border-slate-600 text-amber-500 focus:ring-0" />
+                <span class="text-amber-200 font-medium">手部與球拍弧線</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-trajectory" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-slate-200">連續球軌與彈跳</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-sb-box" type="checkbox" checked class="rounded border-slate-600 text-rose-500 focus:ring-0" />
+                <span class="text-slate-200">計分板 OCR 框</span>
+              </label>
+              <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
+                <input id="toggle-labels" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
+                <span class="text-slate-200">旋轉/角度標籤</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800/80">
             <div>
-              <div class="flex items-center justify-between text-[11px] mb-1">
-                <span class="text-slate-400">擊球偵測靈敏度</span>
+              <label for="select-table-orientation" class="block text-[10px] text-slate-400 mb-0.5">球桌視角</label>
+              <select id="select-table-orientation" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 px-2 py-1 focus:outline-none focus:border-cyan-500">
+                <option value="auto">自動判斷（轉播橫向/自拍直向）</option>
+                <option value="horizontal_wtt">WTT 橫向（左右對打）</option>
+                <option value="vertical_club">自拍直向（上下對打）</option>
+              </select>
+            </div>
+            <div>
+              <label for="select-max-duration" class="block text-[10px] text-slate-400 mb-0.5">分析時長（預設整場）</label>
+              <select id="select-max-duration" class="w-full rounded-lg bg-slate-950 border border-emerald-500/40 text-[11px] text-emerald-200 px-2 py-1 focus:outline-none focus:border-emerald-400">
+                <option value="0" selected>整場完整分析（無上限）</option>
+                <option value="600">僅前 10 分鐘（試跑）</option>
+                <option value="1800">僅前 30 分鐘</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="auto-identity-panel" class="w-full rounded-lg bg-slate-950/90 border border-cyan-500/30 text-[11px] text-cyan-200 px-2.5 py-1.5 leading-snug">
+            待分析 · 骨架遮擋率校正自動辨識左右手＋球衣 Re-ID＋ITTF 換邊
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5 text-[11px]">
+            <div>
+              <div class="flex items-center justify-between text-[10px] mb-0.5">
+                <span class="text-slate-400">靈敏度</span>
                 <span id="val-sensitivity" class="font-mono text-cyan-300">65%</span>
               </div>
               <input id="input-sensitivity" type="range" min="25" max="95" value="65" class="w-full h-1.5 bg-slate-800 rounded-lg cursor-pointer" />
             </div>
             <div>
-              <div class="flex items-center justify-between text-[11px] mb-1">
-                <span class="text-slate-400">AI 採樣率 / 球色</span>
+              <div class="flex items-center justify-between text-[10px] mb-0.5">
+                <span class="text-slate-400">採樣 / 球色</span>
                 <span id="val-fps" class="font-mono text-emerald-300">4 fps</span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5">
                 <input id="input-fps" type="range" min="3" max="10" step="1" value="4" class="flex-1 h-1.5 bg-slate-800 rounded-lg cursor-pointer" />
-                <select id="select-ball-color" class="rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200 px-1.5 py-0.5">
+                <select id="select-ball-color" class="rounded bg-slate-950 border border-slate-700 text-[10px] text-slate-200 px-1 py-0.5">
                   <option value="auto">自動</option>
                   <option value="white">白球</option>
                   <option value="orange">橘球</option>
@@ -533,60 +712,15 @@
             </div>
           </div>
 
-          <!-- v3.1.1 Full-Match Unlimited Duration Selector -->
-          <div class="pt-0.5">
-            <label for="select-max-duration" class="block text-[11px] text-slate-400 mb-1">分析時長範圍（預設整場無上限，支援半小時以上完整比賽）</label>
-            <select id="select-max-duration" class="w-full rounded-lg bg-slate-950 border border-emerald-500/40 text-xs text-emerald-200 px-2.5 py-1.5 focus:outline-none focus:border-emerald-400">
-              <option value="0" selected>整場完整分析（不限時長・支援 30–90+ 分鐘全場）</option>
-              <option value="600">僅分析前 10 分鐘（快速試跑）</option>
-              <option value="1800">僅分析前 30 分鐘</option>
-            </select>
-          </div>
-
-          <!-- v3.0 Pro AI Engine Toggles -->
-          <div class="grid grid-cols-2 gap-2 pt-0.5 text-[11px]">
-            <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-cyan-500/40">
+          <div class="grid grid-cols-2 gap-2 text-[11px]">
+            <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-cyan-500/40">
               <input id="chk-enable-pose" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
-              <span class="text-slate-200 truncate">RTMO-s 骨架/手/球拍</span>
+              <span class="text-slate-200 truncate">RTMO-s 骨架＋9技動作</span>
             </label>
-            <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-emerald-500/40">
+            <label class="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-emerald-500/40">
               <input id="chk-auto-cut" type="checkbox" checked class="rounded border-slate-600 text-emerald-500 focus:ring-0" />
-              <span class="text-slate-200 truncate">自動切割固定球桌檔</span>
+              <span class="text-slate-200 truncate">先切純球桌再並行分析</span>
             </label>
-          </div>
-
-          <!-- Visual Overlay Toggles -->
-          <div class="pt-1 border-t border-slate-800/80">
-            <div class="flex items-center justify-between gap-2 mb-2">
-              <span class="text-[11px] text-slate-400">即時視覺化疊加圖層（四合一同步繪製）</span>
-              <span id="overlay-track-status" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">待命</span>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
-              <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-cyan-500/30 cursor-pointer hover:border-cyan-400">
-                <input id="toggle-skeleton" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
-                <span class="text-cyan-200 font-medium">雙人骨架</span>
-              </label>
-              <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-amber-500/30 cursor-pointer hover:border-amber-400">
-                <input id="toggle-racket" type="checkbox" checked class="rounded border-slate-600 text-amber-500 focus:ring-0" />
-                <span class="text-amber-200 font-medium">手部與球拍弧線</span>
-              </label>
-              <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
-                <input id="toggle-trajectory" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
-                <span class="text-slate-200">球路與彈跳</span>
-              </label>
-              <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
-                <input id="toggle-grid" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
-                <span class="text-slate-200">球桌短長格</span>
-              </label>
-              <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
-                <input id="toggle-sb-box" type="checkbox" checked class="rounded border-slate-600 text-rose-500 focus:ring-0" />
-                <span class="text-slate-200">計分板 OCR 框</span>
-              </label>
-              <label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer hover:border-slate-700">
-                <input id="toggle-labels" type="checkbox" checked class="rounded border-slate-600 text-cyan-500 focus:ring-0" />
-                <span class="text-slate-200">旋轉/角度標籤</span>
-              </label>
-            </div>
           </div>
         </div>
       </div>

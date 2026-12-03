@@ -225,7 +225,7 @@ def run_self_test(gui_test: bool = False) -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 3.2.0 Frozen Self-Test ===")
+        log("=== SpinLab Pro 4.0.0 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -237,11 +237,12 @@ def run_self_test(gui_test: bool = False) -> int:
         if sys.platform == "win32" and is_frozen():
             assert qjs_path, "Bundled QuickJS (qjs.exe) not found in frozen PATH!"
 
-        # 2. Verify OpenCV + RapidOCR bundled ONNX models + bundled offline vendor JS + v3.2 Player Identity
+        # 2. Verify OpenCV + RapidOCR bundled ONNX models + v4.0 Hardware/Table/Stroke/Identity modules
         import cv2
         import numpy as np
         from analyzer import map_point_to_zone
         from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
+        from hw_scheduler import compute_parallel_plan, detect_hardware_profile
         from main import AnalyzeVideoRequest, UI_READY_EVENT, UI_READY_INFO, YouTubeDownloadAnalyzeRequest
         from player_identity import (
             compute_ittf_rule_swap,
@@ -251,6 +252,13 @@ def run_self_test(gui_test: bool = False) -> int:
         )
         from pose_racket_tracker import get_hand_detector, get_model_status, get_pose_detector
         from scoreboard_ocr import get_ocr_engine
+        from stroke_classifier import classify_stroke_technique
+        from table_tracker import (
+            detect_table_quad_in_frame,
+            point_in_table_air_corridor,
+            quad_to_table_uv,
+            roi_to_default_quad,
+        )
         from video_cutter import (
             _ffmpeg_concat_segments,
             compute_categorized_segments,
@@ -259,24 +267,73 @@ def run_self_test(gui_test: bool = False) -> int:
             map_raw_to_clean_time,
         )
 
+        # Verify Hardware Auto-Scheduler (CPU / CUDA / DirectML) & Multi-Thread Parallel Plan
+        hw = detect_hardware_profile()
+        plan = compute_parallel_plan(5, hw)
+        log(f"Hardware profile: {hw.get('label')} | Parallel plan(5): workers={plan['workers']}, intra={plan['intraOpThreads']}")
+        assert plan["workers"] >= 1 and plan["intraOpThreads"] >= 1
+
+        # Verify Dynamic 4-Corner Table Quad Tracker, Perspective Homography & Air-Corridor Gate
+        synth_tbl = np.full((360, 640, 3), (118, 96, 138), dtype=np.uint8)  # Bright WTT court floor
+        poly_tbl = np.array([[220, 152], [420, 152], [448, 224], [192, 224]], dtype=np.int32)
+        cv2.fillConvexPoly(synth_tbl, poly_tbl, (64, 58, 60))  # Lit matte-charcoal WTT table top (L~58)
+        cv2.polylines(synth_tbl, [poly_tbl], True, (185, 70, 165), 3)  # Purple LED table rim
+        cv2.line(synth_tbl, (320, 144), (320, 226), (235, 235, 240), 2)  # Center net
+        tbl_det = detect_table_quad_in_frame(synth_tbl, orientation="horizontal_wtt")
+        assert tbl_det is not None and tbl_det.get("confidence", 0) >= 0.45, f"Table quad tracker failed: {tbl_det}"
+        q_det = tbl_det["quad"]
+        u_mid, v_mid = quad_to_table_uv(0.50, 0.52, q_det)
+        assert 0.35 <= u_mid <= 0.65 and 0.25 <= v_mid <= 0.75, f"Homography center out of range: {(u_mid, v_mid)}"
+        assert point_in_table_air_corridor(0.50, 0.44, q_det) is True, "Ball above net must pass air corridor!"
+        assert point_in_table_air_corridor(0.50, 0.86, q_det) is False, "Floor logo below table must be rejected!"
+        log(f"Dynamic Table Quad & Air-Corridor verified (conf={tbl_det['confidence']}, palette={tbl_det.get('palette')}).")
+
+        # Verify 9-Technique Stroke Classifier (發/擰/撕/拉/殺/切/削/挑/防)
+        st_flick = classify_stroke_technique(
+            is_forehand=False, racket_speed_ms=4.1, wrist_speed_ms=3.4,
+            dy_norm=-0.022, dx_toward_table=0.025, dist_table_m=0.85,
+            elbow_deg=105.0, knee_deg=128.0, torso_twist_deg=18.0, prev_bounce_short=True,
+        )
+        assert st_flick["categoryZh"] == "擰", f"Expected 擰, got {st_flick}"
+        st_loop = classify_stroke_technique(
+            is_forehand=True, racket_speed_ms=6.1, wrist_speed_ms=4.2,
+            dy_norm=-0.020, dx_toward_table=0.032, dist_table_m=1.15,
+            elbow_deg=118.0, knee_deg=132.0, torso_twist_deg=26.0, ball_speed_kmh=74.0, ball_spin_type="heavy_topspin",
+        )
+        assert st_loop["categoryZh"] == "拉", f"Expected 拉, got {st_loop}"
+        st_cut = classify_stroke_technique(
+            is_forehand=False, racket_speed_ms=2.3, wrist_speed_ms=1.6,
+            dy_norm=0.011, dx_toward_table=0.015, dist_table_m=0.78,
+            elbow_deg=112.0, knee_deg=135.0, torso_twist_deg=10.0, prev_bounce_short=True, ball_spin_type="backspin_push",
+        )
+        assert st_cut["categoryZh"] == "切", f"Expected 切, got {st_cut}"
+        st_chop = classify_stroke_technique(
+            is_forehand=False, racket_speed_ms=3.5, wrist_speed_ms=2.5,
+            dy_norm=0.018, dx_toward_table=0.010, dist_table_m=1.65,
+            elbow_deg=135.0, knee_deg=140.0, torso_twist_deg=14.0, ball_spin_type="backspin_push",
+        )
+        assert st_chop["categoryZh"] == "削", f"Expected 削, got {st_chop}"
+        log("9-Technique Skeleton+Racket Stroke Classifier verified (擰/拉/切/削).")
+
         # Verify unlimited full-match duration defaults (0.0 = entire 30-90+ minute match, never capped at 6 min!)
         assert YouTubeDownloadAnalyzeRequest(url="https://youtu.be/dQw4w9WgXcQ").maxDuration == 0.0
         assert AnalyzeVideoRequest(videoId="sample").maxDuration == 0.0
         log("Unlimited full-match maxDuration=0.0 API defaults verified.")
 
-        # Verify horizontal WTT & vertical club Short/Long + Left/Right handedness zone mapping
+        # Verify horizontal WTT & vertical club Short/Long + Left/Right handedness zone mapping (with perspective quad!)
         wtt_roi = {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
-        assert "短" in map_point_to_zone(0.54, 0.52, wtt_roi, "horizontal_wtt")
-        assert "長" in map_point_to_zone(0.62, 0.52, wtt_roi, "horizontal_wtt")
+        wtt_quad = roi_to_default_quad(wtt_roi, "horizontal_wtt")
+        assert "短" in map_point_to_zone(0.54, 0.52, wtt_roi, "horizontal_wtt", table_quad=wtt_quad)
+        assert "長" in map_point_to_zone(0.62, 0.52, wtt_roi, "horizontal_wtt", table_quad=wtt_quad)
         # Left player (rx<0.50) at far sideline (ry<0.34): righty=反手, lefty=正手!
         assert "反手" in map_point_to_zone(0.38, 0.43, wtt_roi, "horizontal_wtt", slot0_dom_hand="right")
         assert "正手" in map_point_to_zone(0.38, 0.43, wtt_roi, "horizontal_wtt", slot0_dom_hand="left")
         club_roi = {"x": 0.20, "y": 0.20, "w": 0.60, "h": 0.60}
         assert "短" in map_point_to_zone(0.50, 0.44, club_roi, "vertical_club")
         assert "長" in map_point_to_zone(0.50, 0.26, club_roi, "vertical_club")
-        log("Short/Long + Left/Right handedness zone mapping verified.")
+        log("Perspective Short/Long + Left/Right handedness zone mapping verified.")
 
-        # 2B. Verify ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Point Swap), Jersey Re-ID & Auto Handedness
+        # 2B. Verify ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Point Swap), Jersey Re-ID & Unbiased Auto Handedness
         assert compute_ittf_rule_swap(0, 0, 3, 2, best_of=5)["swapped"] is False  # G1
         assert compute_ittf_rule_swap(1, 0, 2, 1, best_of=5)["swapped"] is True   # G2 swap
         assert compute_ittf_rule_swap(1, 1, 8, 7, best_of=5)["swapped"] is False  # G3 swap back
@@ -318,9 +375,24 @@ def run_self_test(gui_test: bool = False) -> int:
         assert id_res["slotToPlayer"][3] == {"slot0": "A", "slot1": "B"}  # G5 4-4!
         assert id_res["slotToPlayer"][4] == {"slot0": "B", "slot1": "A"}  # G5 5-4 deciding swap!
         assert id_res["swapCount"] == 3 and any(ev["swapType"] == "deciding_5_points" for ev in id_res["sideSwapEvents"])
-        hd_left = infer_dominant_hand_from_evidence({"blade_left": 12.0, "blade_right": 1.0, "impact_left": 6.0, "impact_right": 0.0, "fast_swing_left": 90.0, "fast_swing_right": 12.0})
+        hd_left = infer_dominant_hand_from_evidence({
+            "blade_left": 12.0, "blade_right": 1.0, "impact_left": 6.0, "impact_right": 0.0,
+            "fast_swing_left": 90.0, "fast_swing_right": 12.0, "vis_left": 80.0, "vis_right": 80.0,
+            "peak_speed_p90_left": 1.5, "peak_speed_p90_right": 0.4,
+        })
         assert hd_left["dominantHand"] == "left" and hd_left["confidence"] >= 0.85
-        log("ITTF Side-Swap (end-of-game & deciding 5-pt), Jersey Re-ID & Auto Handedness verified!")
+        # Crucial v4.0 occlusion-unbiased test: Right-side right-hander (like Truls Möregårdh) whose right hand is occluded ~55% of frames!
+        hd_right_occluded = infer_dominant_hand_from_evidence({
+            "vis_left": 120.0, "vis_right": 52.0,
+            "motion_left": 38.0, "motion_right": 26.0,
+            "fast_swing_left": 18.0, "fast_swing_right": 22.0,
+            "peak_speed_p90_left": 0.38, "peak_speed_p90_right": 1.42,
+            "blade_left": 3.0, "blade_right": 9.0,
+            "impact_left": 1.0, "impact_right": 8.0,
+            "racket_ext_left": 0.8, "racket_ext_right": 5.5,
+        })
+        assert hd_right_occluded["dominantHand"] == "right", f"Right-side occlusion bias regression: {hd_right_occluded}"
+        log("ITTF Side-Swap, Jersey Re-ID & Occlusion-Unbiased Auto Handedness verified!")
 
         # 3. Verify bundled offline RTMO-s Pose + RTMDet-Nano-Hand ONNX models
         model_status = get_model_status()
@@ -397,8 +469,8 @@ def run_self_test(gui_test: bool = False) -> int:
 
         # 5. Verify Tactical Analytics & AI Coaching Engine
         sample_rallies = [
-            {"id": 1, "start": 1.0, "end": 5.0, "phase": "serve", "outcome": "win", "server": "A", "scoreBefore": "8-8", "strokes": 3, "peakSpeed": 68, "zone": "反手長", "shortBounces": 1, "longBounces": 2, "dominantSpin": "topspin_loop"},
-            {"id": 2, "start": 6.0, "end": 11.0, "phase": "receive", "outcome": "loss", "server": "B", "scoreBefore": "9-8", "strokes": 4, "peakSpeed": 62, "zone": "正手短", "shortBounces": 2, "longBounces": 1, "dominantSpin": "backspin_push"},
+            {"id": 1, "start": 1.0, "end": 5.0, "gameNum": 1, "phase": "serve", "outcome": "win", "server": "A", "scoreBefore": "8-8", "strokes": 3, "peakSpeed": 68, "zone": "反手長", "shortBounces": 1, "longBounces": 2, "dominantSpin": "topspin_loop"},
+            {"id": 2, "start": 6.0, "end": 11.0, "gameNum": 1, "phase": "receive", "outcome": "loss", "server": "B", "scoreBefore": "9-8", "strokes": 4, "peakSpeed": 62, "zone": "正手短", "shortBounces": 2, "longBounces": 1, "dominantSpin": "backspin_push"},
         ]
         tactical = compute_tactical_analytics(sample_rallies, [], [], None)
         coach = generate_coaching_playbook({"A": "選手 A", "B": "選手 B"}, sample_rallies, tactical, None, "hd_25fps_pose_racket_measured")
@@ -428,25 +500,33 @@ def run_self_test(gui_test: bool = False) -> int:
 
         log(f"yt-dlp version: {yt_dlp.version.__version__}")
 
-        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts & Project Memory Export/Import/Lookup
+        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts, Project Memory & v4.0 /teach API
         port = find_free_port(18765)
         server, _ = start_backend_thread(port)
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "3.2.0"
+        assert health.get("version") == "4.0.0"
+        assert isinstance(health.get("hardware"), dict)
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
 
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/teaching-memory", timeout=5.0) as r:
+            tm = json.loads(r.read().decode("utf-8"))
+            assert "playerHandedness" in tm and "tablePriors" in tm
+
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 3.2" in html, "Frontend HTML missing expected v3.2 title!"
+            assert "SpinLab Pro 4.0" in html, "Frontend HTML missing expected v4.0 title!"
+            assert "live-telemetry-panel" in html, "Frontend HTML missing right-side live telemetry panel!"
+            assert "teach-ai-panel" in html, "Frontend HTML missing interactive Teach AI correction bar!"
+            assert "btn-teach-flip-a" in html and "btn-teach-swap-sides" in html and "btn-teach-table-quad" in html
             assert "select-max-duration" in html, "Frontend HTML missing full-match duration selector!"
             assert "auto-identity-panel" in html, "Frontend HTML missing AI auto-identity/handedness panel!"
-            assert "select-style" not in html, "Manual handedness selector #select-style must be removed in v3.2!"
+            assert "select-style" not in html, "Manual handedness selector #select-style must be removed!"
             assert "/static/vendor/tailwindcss.min.js" in html, "Local offline Tailwind bundle missing!"
-            assert "btn-load-wtt-demo" not in html, "Virtual demo button must be removed in v3.1+!"
+            assert "btn-load-wtt-demo" not in html, "Virtual demo button must be removed!"
         for vfile in ("tailwindcss.min.js", "chart.umd.min.js", "lucide.min.js"):
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/vendor/{vfile}", timeout=5.0) as r:
                 assert r.status == 200 and len(r.read()) > 50_000, f"Vendor asset {vfile} failed!"
@@ -454,10 +534,10 @@ def run_self_test(gui_test: bool = False) -> int:
             cat = json.loads(r.read().decode("utf-8"))
             assert cat.get("count", 0) >= 15, f"Expected >=15 curated WTT matches, got {cat.get('count')}"
 
-        # 8B. Round-trip test for /api/projects import -> YouTube-URL memory lookup -> export -> delete
+        # 8B. Round-trip test for /api/projects import -> /teach correction -> lookup -> export -> delete
         import_payload = json.dumps({
             "schema": "spinlab-pro-project",
-            "schemaVersion": "3.1",
+            "schemaVersion": "4.0",
             "project": {
                 "title": "SelfTest WTT Match",
                 "youtubeId": "ZZ99SelfTst",
@@ -466,9 +546,20 @@ def run_self_test(gui_test: bool = False) -> int:
             "result": {
                 "videoName": "SelfTest WTT Match",
                 "duration": 30.0,
+                "players": {"A": "Player A", "B": "Player B"},
                 "dataProvenance": "hd_25fps_pose_racket_measured",
+                "tableQuad": wtt_quad,
                 "rallies": sample_rallies,
                 "replays": [],
+                "poseTracking": {
+                    "enabled": True,
+                    "poseTimeline": [],
+                    "playerBiomechanics": {
+                        "A": {"dominantHand": "right", "dominantHandLabel": "右手持拍", "dominantHandConfidence": 0.9},
+                        "B": {"dominantHand": "left", "dominantHandLabel": "左手持拍", "dominantHandConfidence": 0.7},
+                    },
+                    "identityTracking": {"slotToPlayer": {"1": {"slot0": "A", "slot1": "B"}, "2": {"slot0": "A", "slot1": "B"}}},
+                },
                 "youtube": {"id": "ZZ99SelfTst", "url": "https://www.youtube.com/watch?v=ZZ99SelfTst", "title": "SelfTest WTT Match"},
             },
         }).encode("utf-8")
@@ -481,6 +572,28 @@ def run_self_test(gui_test: bool = False) -> int:
         with urllib.request.urlopen(req_imp, timeout=5.0) as r:
             imp_resp = json.loads(r.read().decode("utf-8"))
             assert imp_resp.get("ok") is True and imp_resp["project"]["projectId"] == "yt_ZZ99SelfTst"
+
+        # Teach API test: flip player B handedness & swap game 1 sides (generic name won't pollute user memory)
+        teach_hand_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst/teach",
+            data=json.dumps({"action": "set_handedness", "player": "B", "hand": "right"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(teach_hand_req, timeout=5.0) as r:
+            tr = json.loads(r.read().decode("utf-8"))
+            assert tr.get("ok") is True and tr["result"]["poseTracking"]["playerBiomechanics"]["B"]["dominantHand"] == "right"
+
+        teach_swap_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst/teach",
+            data=json.dumps({"action": "swap_sides", "gameNum": 1}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(teach_swap_req, timeout=5.0) as r:
+            tr2 = json.loads(r.read().decode("utf-8"))
+            assert tr2.get("ok") is True and tr2["result"]["poseTracking"]["identityTracking"]["slotToPlayer"]["1"]["slot0"] == "B"
+
         with urllib.request.urlopen(
             f"http://127.0.0.1:{port}/api/projects/lookup?url=https://youtu.be/ZZ99SelfTst?t=12",
             timeout=5.0,
@@ -493,7 +606,7 @@ def run_self_test(gui_test: bool = False) -> int:
         req_del = urllib.request.Request(f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst", method="DELETE")
         with urllib.request.urlopen(req_del, timeout=5.0) as r:
             assert json.loads(r.read().decode("utf-8")).get("ok") is True
-        log(f"Frontend, Offline Vendor JS, WTT Catalog ({cat['count']} matches) & Project Memory/Export/Import verified.")
+        log(f"Frontend, Offline Vendor JS, WTT Catalog ({cat['count']} matches), Project Memory & /teach API verified.")
 
         # 9. Verify Windows WebView2 DLLs, EdgeChromium detection, & optional live GUI render check
         if sys.platform == "win32":
@@ -531,7 +644,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 UI_READY_INFO.clear()
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 test_win = webview.create_window(
-                    title="SpinLab Pro 3.2 GUI Render Smoke Test",
+                    title="SpinLab Pro 4.0 GUI Render Smoke Test",
                     url=f"http://127.0.0.1:{port}/",
                     width=1280,
                     height=800,
@@ -556,7 +669,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 3.2.0 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 4.0.0 SELF-TESTS PASSED! ===")
         if sys.platform == "win32" and gui_test:
             # Flush streams and exit cleanly before pythonnet/WinForms CLR finalizer teardown race (0xE0434352)
             try:
@@ -574,7 +687,7 @@ def run_self_test(gui_test: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 3.2 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 4.0 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
     parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
@@ -585,7 +698,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test(gui_test=args.gui_test)
 
-    _log_startup("=== SpinLab Pro 3.2.0 Desktop Startup ===")
+    _log_startup("=== SpinLab Pro 4.0.0 Desktop Startup ===")
     if args.disable_gpu:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
@@ -624,7 +737,7 @@ def main() -> int:
             used_webview = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 3.2 — 整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與純球桌快看",
+                title="SpinLab Pro 4.0 — 動態四點球桌＋每局多線並行・9 技動作即時戰況與互動教學",
                 url=url,
                 width=1480,
                 height=940,

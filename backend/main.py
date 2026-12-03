@@ -20,6 +20,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import cv2
+import numpy as np
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -32,10 +34,24 @@ from analyzer import (
     analyze_youtube_storyboard,
     download_youtube_video,
     extract_youtube_id,
+    map_point_to_zone,
 )
+from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
 from demo_generator import ensure_wtt_demo_video
+from hw_scheduler import detect_hardware_profile
 from paths import get_bundle_dir, get_data_dir, is_frozen, setup_bundled_binaries
-from pose_racket_tracker import get_model_status
+from player_identity import (
+    load_teaching_memory,
+    save_handedness_teaching,
+    save_table_prior_teaching,
+)
+from pose_racket_tracker import KP_L_WRIST, KP_R_WRIST, get_model_status
+from table_tracker import (
+    default_net_from_quad,
+    order_quad_points,
+    quad_to_roi,
+    sample_table_color_prior,
+)
 from video_cutter import (
     SHOT_CATEGORY_META,
     build_categorized_zip_bundle,
@@ -62,7 +78,7 @@ WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
 PROJECTS_INDEX_FILE = ANALYSES_DIR / "projects_index.json"
 PROJECTS_LOCK = threading.Lock()
 
-app = FastAPI(title="SpinLab Pro 3.2 — AI 桌球整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與戰略教練系統", version="3.2.0")
+app = FastAPI(title="SpinLab Pro 4.0 — AI 桌球動態球桌鎖定・每局多線並行・9 技動作即時戰況與互動教學系統", version="4.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -361,6 +377,7 @@ class YouTubeDownloadAnalyzeRequest(BaseModel):
     cookiesBrowser: Optional[str] = None
     scoreboardRoi: Optional[Dict[str, float]] = None
     tableRoi: Optional[Dict[str, float]] = None
+    tableQuad: Optional[List[List[float]]] = None
     tableOrientation: str = "auto"
     enableHighFpsTracking: bool = True
     enablePoseTracking: bool = True
@@ -371,6 +388,7 @@ class AnalyzeVideoRequest(BaseModel):
     videoId: str
     videoName: Optional[str] = None
     tableRoi: Optional[Dict[str, float]] = None
+    tableQuad: Optional[List[List[float]]] = None
     scoreboardRoi: Optional[Dict[str, float]] = None
     tableOrientation: str = "auto"
     sensitivity: int = 65
@@ -384,6 +402,18 @@ class AnalyzeVideoRequest(BaseModel):
     autoCutFixedTable: bool = True
     playerAHint: Optional[str] = None
     playerBHint: Optional[str] = None
+
+
+class TeachActionRequest(BaseModel):
+    action: str  # "set_handedness" | "swap_sides" | "set_table_quad" | "mark_non_table"
+    player: Optional[str] = None  # "A" | "B"
+    hand: Optional[str] = None  # "left" | "right"
+    scope: Optional[str] = "game"  # "rally" | "game" | "from_rally" | "all"
+    rallyId: Optional[int] = None
+    gameNum: Optional[int] = None
+    quad: Optional[List[List[float]]] = None  # [[tl_x,tl_y],[tr_x,tr_y],[br_x,br_y],[bl_x,bl_y]]
+    t: Optional[float] = None
+    remember: bool = True
 
 
 class LiveScanStartRequest(BaseModel):
@@ -424,36 +454,47 @@ async def notify_ui_ready(request: Request):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro 3.2 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 4.0 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
 @app.get("/api/health")
 def health_check():
     ms = get_model_status()
+    hw = detect_hardware_profile()
+    mem = load_teaching_memory(CACHE_DIR)
     return {
         "status": "ok",
-        "version": "3.2.0",
+        "version": "4.0.0",
         "desktopFrozen": is_frozen(),
         "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
         "jsRuntimeAvailable": any(shutil.which(x) is not None for x in ("qjs", "qjs.exe", "deno", "deno.exe", "node", "node.exe")),
         "poseModelReady": ms["poseModelReady"],
         "handModelReady": ms["handModelReady"],
+        "hardware": hw,
+        "teachingMemoryCount": {
+            "players": len(mem.get("playerHandedness") or {}),
+            "tables": len(mem.get("tablePriors") or {}),
+            "corrections": int(mem.get("correctionsCount") or 0),
+        },
         "dataDir": str(CACHE_DIR),
         "engines": [
-            "Unlimited Full-Match 30-90+ Min Broadcast & Club Analyzer",
-            "ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Pt) + Jersey Re-ID Player Identity Tracker",
-            "100% Auto Multi-Cue Skeleton/Racket/Impact Handedness Detector",
-            "RapidOCR Broadcast Scoreboard Reader",
-            "6-Signal Multi-Angle AI Replay Detector",
-            "FFmpeg Fast-Seek 6-Angle Categorized Video Cutter & Pure-Duel Fast Review",
-            "Pass 2A 25fps Ball + Short/Long Bounce + CVPRW-2025 Spin Physics",
-            "Pass 2B RTMO-s ONNX 17-Keypoint Skeleton + RTMDet-Nano-Hand + Racket Blade",
-            "AI Strategic & Playstyle Coaching Playbook Engine",
-            "YouTube-URL Auto-Memory & Portable .spinlab.json Project Export/Import",
+            "Dynamic Per-Frame 4-Corner Table Quad + Center Net + Perspective Homography Tracker",
+            "Cut Pure-Table FIRST + Parallel Multi-Thread Per-Game Scheduler (Auto CPU/CUDA/DirectML)",
+            "Physics-Continuous Zero-Spaghetti 25fps Ball + Air-Corridor Gated Bounce & Spin Tracker",
+            "Visibility-Normalized Unbiased Dominant-Hand Detector (Zero Side-Camera Occlusion Bias)",
+            "9-Technique Skeleton+Physics FH/BH Stroke Classifier (發/擰/撕/拉/殺/切/削/挑/防)",
+            "ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Pt) + Jersey Re-ID Player Identity",
+            "Interactive User AI Teaching & Persistent Memory (4-Corner Table, Handedness, Side-Swap, Non-Table)",
+            "Real-Time Right-Side Live Tactical Telemetry Panel & AI Coaching Playbook",
         ],
     }
+
+
+@app.get("/api/teaching-memory")
+def api_get_teaching_memory():
+    return load_teaching_memory(CACHE_DIR)
 
 
 @app.get("/api/wtt/catalog")
@@ -482,7 +523,7 @@ def api_youtube_prescan(req: YouTubeRequest):
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址（例如 https://www.youtube.com/watch?v=...）")
 
-    cache_file = ANALYSES_DIR / f"yt_prescan_v32_{vid}.json"
+    cache_file = ANALYSES_DIR / f"yt_prescan_v40_{vid}.json"
     if cache_file.exists() and not req.force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         return {"cached": True, "result": cached}
@@ -505,7 +546,7 @@ def api_youtube_prescan(req: YouTubeRequest):
 
 
 def _cached_result_needs_longer_range(cached: Dict[str, Any], req_max_duration: float) -> bool:
-    """Detect older v3.1.0 6-min truncated caches so v3.1.1 full-match requests automatically upgrade them."""
+    """Detect older v3.1.0 6-min truncated caches so full-match requests automatically upgrade them."""
     dur = float(cached.get("duration") or 0.0)
     ar = cached.get("analyzedRange")
     if dur <= 0.0 or not isinstance(ar, (list, tuple)) or len(ar) != 2:
@@ -520,7 +561,7 @@ def _cached_result_needs_longer_range(cached: Dict[str, Any], req_max_duration: 
 
 @app.post("/api/youtube/download-analyze")
 def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
-    """Full Windows Desktop workflow: Download YouTube HD MP4 + OCR/Replay + 25fps Ball/Spin + RTMO-s Skeleton/Racket + 6-Angle Cut + AI Coach + Auto-Memory."""
+    """Full Windows Desktop workflow: Download YouTube HD MP4 + Cut Pure-Table FIRST + Parallel Per-Game AI Analysis."""
     vid = extract_youtube_id(req.url)
     if not vid:
         raise HTTPException(status_code=400, detail="請貼上有效的 YouTube 影片網址")
@@ -530,10 +571,13 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
     proj_file = ANALYSES_DIR / f"proj_{pid}.json"
     legacy_cache = ANALYSES_DIR / f"yt_hd_v32_{vid}.json"
 
-    # Instant YouTube-URL Auto-Memory: if already analyzed for the requested full range, load instantly!
+    # Instant YouTube-URL Auto-Memory: if already analyzed with v4.0 (has tableTimeline) for the full range, load instantly!
     if not req.force and proj_file.exists():
         entry, cached = _load_project_by_id(pid)
-        needs_upgrade = video_file.exists() and _cached_result_needs_longer_range(cached, req.maxDuration)
+        needs_upgrade = video_file.exists() and (
+            _cached_result_needs_longer_range(cached, req.maxDuration)
+            or not cached.get("tableTimeline")
+        )
         if not needs_upgrade and (
             video_file.exists()
             or (cached.get("dataProvenance") != "prescan_camera_only" and len(cached.get("rallies") or []) > 0)
@@ -541,7 +585,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             return {"cached": True, "autoRemembered": True, "project": entry, "result": cached}
     if not req.force and legacy_cache.exists() and video_file.exists():
         cached = json.loads(legacy_cache.read_text(encoding="utf-8"))
-        if not _cached_result_needs_longer_range(cached, req.maxDuration):
+        if not _cached_result_needs_longer_range(cached, req.maxDuration) and cached.get("tableTimeline"):
             cached["streamUrl"] = f"/api/videos/yt/{vid}/stream"
             cached["downloadedMp4"] = True
             _save_project_record(
@@ -554,7 +598,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             )
             return {"cached": True, "autoRemembered": True, "result": cached}
 
-    jid = _create_job("正在下載 YouTube 高畫質影片並執行一鍵完整 AI 分析（OCR＋骨架＋25fps球軌＋純球桌對決切割＋戰略教練）...")
+    jid = _create_job("正在下載 YouTube 高畫質影片並啟動 v4.0 先切純球桌 → 每局多線並行深度分析...")
 
     def worker():
         try:
@@ -567,6 +611,8 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             res = analyze_video_file(
                 meta["video_path"],
                 table_roi=req.tableRoi,
+                table_quad=req.tableQuad,
+                source_key=f"yt_{vid}",
                 scoreboard_roi=req.scoreboardRoi,
                 table_orientation=req.tableOrientation,
                 sensitivity=req.sensitivity,
@@ -577,7 +623,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
                 enable_pose_tracking=req.enablePoseTracking,
                 auto_cut_fixed_table=req.autoCutFixedTable,
                 cuts_dir=str(CUTS_DIR),
-                cut_id=f"yt_{vid}_v32",
+                cut_id=f"yt_{vid}_v40",
                 hint_player_a=meta["player_a"],
                 hint_player_b=meta["player_b"],
                 progress_cb=lambda p, m: _update_job(jid, 30 + int(p * 0.70), m),
@@ -605,7 +651,6 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             )
             _finish_job(jid, res)
         except Exception as dl_err:
-            # Graceful fallback to YouTube Storyboard Pre-Scan so user is never blocked!
             _update_job(jid, 45, f"YouTube 影片串流受限，自動切換為多機位時間軸分析... ({str(dl_err)[:60]})")
             try:
                 fb = analyze_youtube_storyboard(
@@ -640,23 +685,25 @@ def stream_youtube_downloaded(video_id: str, request: Request):
 
 @app.post("/api/demo/wtt-broadcast")
 def api_demo_wtt_broadcast(force: bool = False):
-    """Run (or return cached) full SpinLab Pro 3.0 AI pipeline on the 720p WTT 6-Angle Demo."""
+    """Run (or return cached) full SpinLab Pro 4.0 AI pipeline on the 720p WTT 6-Angle Demo."""
     ensure_wtt_demo_video(str(WTT_DEMO_MP4))
-    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v32.json"
-    cut_file = CUTS_DIR / "demo_wtt_v31.mp4"
+    cache_file = ANALYSES_DIR / "wtt_demo_broadcast_ai_v40.json"
+    cut_file = CUTS_DIR / "demo_wtt_v40.mp4"
     if cache_file.exists() and cut_file.exists() and not force:
         cached = json.loads(cache_file.read_text(encoding="utf-8"))
         cached["streamUrl"] = "/api/videos/demo-wtt/stream"
+        cached["projectId"] = "demo_wtt"
         _register_cut_metadata(cached, str(WTT_DEMO_MP4))
         return {"cached": True, "videoId": "demo-wtt", "streamUrl": "/api/videos/demo-wtt/stream", "result": cached}
 
-    jid = _create_job("正在對 720p WTT 示範執行 OCR 計分、25fps 彈跳旋轉、RTMO-s 雙人骨架/球拍、6 大視角分類切割合併與 AI 教練診斷...")
+    jid = _create_job("正在執行 SpinLab 4.0 WTT 示範（動態四點球桌鎖定＋先切純球桌＋每局並行骨架與 9 技動作分析）...")
 
     def worker():
         try:
             res = analyze_video_file(
                 str(WTT_DEMO_MP4),
                 table_roi={"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22},
+                source_key="demo_wtt",
                 table_orientation="horizontal_wtt",
                 sample_fps=4.0,
                 enable_scoreboard_ocr=True,
@@ -664,14 +711,22 @@ def api_demo_wtt_broadcast(force: bool = False):
                 enable_pose_tracking=True,
                 auto_cut_fixed_table=True,
                 cuts_dir=str(CUTS_DIR),
-                cut_id="demo_wtt_v31",
+                cut_id="demo_wtt_v40",
                 hint_player_a="WANG CHUQIN (王楚欽)",
                 hint_player_b="LIN YUN-JU (林昀儒)",
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
             res["streamUrl"] = "/api/videos/demo-wtt/stream"
-            res["videoName"] = "WTT 新加坡大滿貫示範 (720p 骨架/球拍/短長球實測＋6大視角分類切割)"
+            res["videoName"] = "WTT 新加坡大滿貫示範 (SpinLab 4.0 動態四點球桌＋9技動作實測)"
+            res["projectId"] = "demo_wtt"
             _register_cut_metadata(res, str(WTT_DEMO_MP4))
+            _save_project_record(
+                res,
+                project_id="demo_wtt",
+                source_type="demo",
+                title=res["videoName"],
+                source_path=str(WTT_DEMO_MP4),
+            )
             cache_file.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
             _finish_job(jid, res)
         except Exception as exc:
@@ -836,13 +891,15 @@ def stream_uploaded_video(video_id: str, request: Request):
 @app.post("/api/analyze/video")
 def api_analyze_video(req: AnalyzeVideoRequest):
     path = _resolve_video_path(req.videoId)
-    jid = _create_job("啟動 SpinLab Pro 3.1 完整分析引擎（自動球桌定位 → OCR+重播 → 25fps 球體彈跳 → RTMO-s 骨架/球拍 → 純球桌對決切割 → AI 戰略教練）...")
+    jid = _create_job("啟動 SpinLab Pro 4.0（四點球桌鎖定 → 先切純球桌 → 每局多線並行球軌/骨架/9技動作 → AI 戰略教練）...")
 
     def worker():
         try:
             res = analyze_video_file(
                 str(path),
                 table_roi=req.tableRoi,
+                table_quad=req.tableQuad,
+                source_key=f"up_{req.videoId}",
                 scoreboard_roi=req.scoreboardRoi,
                 table_orientation=req.tableOrientation,
                 sensitivity=req.sensitivity,
@@ -857,7 +914,7 @@ def api_analyze_video(req: AnalyzeVideoRequest):
                 enable_pose_tracking=req.enablePoseTracking,
                 auto_cut_fixed_table=req.autoCutFixedTable,
                 cuts_dir=str(CUTS_DIR),
-                cut_id=f"up_{req.videoId}_v32",
+                cut_id=f"up_{req.videoId}_v40",
                 progress_cb=lambda p, m: _update_job(jid, p, m),
             )
             res["videoId"] = req.videoId
@@ -909,7 +966,6 @@ def api_lookup_project_by_url(url: str = ""):
     if proj_file.exists():
         entry, res = _load_project_by_id(pid)
         return {"found": True, "project": entry, "result": res}
-    # Check legacy yt_hd cache files too
     for legacy_name in (f"yt_hd_v32_{vid}.json", f"yt_hd_v30_{vid}.json"):
         lf = ANALYSES_DIR / legacy_name
         if lf.exists():
@@ -936,12 +992,12 @@ def api_get_project(project_id: str):
 
 @app.put("/api/projects/{project_id}")
 async def api_update_project(project_id: str, request: Request):
-    """Persist user edits (manual rally tags, win/loss overrides, notes, ROI) back to disk."""
+    """Persist user edits (manual rally tags, win/loss overrides, notes, ROI, tableQuad) back to disk."""
     payload = await request.json()
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="無效的專案更新格式")
     entry, existing = _load_project_by_id(project_id)
-    for key in ("rallies", "replays", "players", "tableRoi", "scoreboardRoi", "tableOrientation", "videoName"):
+    for key in ("rallies", "replays", "players", "tableRoi", "tableQuad", "scoreboardRoi", "tableOrientation", "videoName"):
         if key in payload:
             existing[key] = payload[key]
     vpath, _ = _find_local_video_for_project(entry)
@@ -956,6 +1012,306 @@ async def api_update_project(project_id: str, request: Request):
         source_path=str(vpath) if vpath else None,
     )
     return {"ok": True, "project": _enrich_project_entry(updated)}
+
+
+def _recompute_zones_and_analytics(res: Dict[str, Any]) -> None:
+    """Re-map all bounce zones via current tableQuad/tableRoi + player handedness + side swaps and refresh analytics."""
+    orient = res.get("tableOrientation") or "horizontal_wtt"
+    roi = res.get("tableRoi") or {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
+    t_quad = res.get("tableQuad")
+    pose_res = res.get("poseTracking") or {}
+    p_bio = pose_res.get("playerBiomechanics") or {}
+    id_track = pose_res.get("identityTracking") or {}
+    slot_map_all = id_track.get("slotToPlayer") or {}
+    dom_a = (p_bio.get("A") or {}).get("dominantHand") or "right"
+    dom_b = (p_bio.get("B") or {}).get("dominantHand") or "right"
+
+    rallies = res.get("rallies") or []
+    bounce_events = res.get("bounceEvents") or []
+    impact_events = res.get("impactEvents") or []
+
+    for r in rallies:
+        rk = str(r["id"])
+        smap = slot_map_all.get(rk, {"slot0": "A", "slot1": "B"})
+        slot0_hand = dom_a if smap.get("slot0", "A") == "A" else dom_b
+        slot1_hand = dom_b if smap.get("slot1", "B") == "B" else dom_a
+        rb = r.get("bounces") or []
+        for b in rb:
+            b["zone"] = map_point_to_zone(
+                float(b["x"]), float(b["y"]), roi, orient,
+                slot0_dom_hand=slot0_hand, slot1_dom_hand=slot1_hand,
+                table_quad=t_quad,
+            )
+            b["isShort"] = "短" in b["zone"]
+            b["depth"] = "short" if b["isShort"] else "long"
+            tside = b.get("tableSide") or b.get("side")
+            if tside in ("left", "near", "L"):
+                b["receiverPlayer"] = smap.get("slot0", "A")
+            elif tside in ("right", "far", "R"):
+                b["receiverPlayer"] = smap.get("slot1", "B")
+        if rb:
+            r["zone"] = rb[-1]["zone"]
+            r["shortBounces"] = sum(1 for b in rb if b.get("isShort"))
+            r["longBounces"] = sum(1 for b in rb if not b.get("isShort"))
+
+    for b in bounce_events:
+        rk = str(b.get("rallyId", ""))
+        smap = slot_map_all.get(rk, {"slot0": "A", "slot1": "B"})
+        slot0_hand = dom_a if smap.get("slot0", "A") == "A" else dom_b
+        slot1_hand = dom_b if smap.get("slot1", "B") == "B" else dom_a
+        b["zone"] = map_point_to_zone(
+            float(b["x"]), float(b["y"]), roi, orient,
+            slot0_dom_hand=slot0_hand, slot1_dom_hand=slot1_hand,
+            table_quad=t_quad,
+        )
+        b["isShort"] = "短" in b["zone"]
+        b["depth"] = "short" if b["isShort"] else "long"
+        tside = b.get("tableSide") or b.get("side")
+        if tside in ("left", "near", "L"):
+            b["receiverPlayer"] = smap.get("slot0", "A")
+        elif tside in ("right", "far", "R"):
+            b["receiverPlayer"] = smap.get("slot1", "B")
+
+    short_total = sum(1 for b in bounce_events if b.get("isShort"))
+    long_total = sum(1 for b in bounce_events if not b.get("isShort"))
+    res["bounceSummary"] = {"total": len(bounce_events), "short": short_total, "long": long_total}
+
+    players = res.get("players") or {"A": "選手 A", "B": "選手 B"}
+    players_meta = {"A": players.get("A", "選手 A"), "B": players.get("B", "選手 B"), "playerA": players.get("A", "選手 A"), "playerB": players.get("B", "選手 B")}
+    tactical = compute_tactical_analytics(
+        rallies=rallies,
+        bounces=bounce_events,
+        impacts=impact_events,
+        pose_biomech=p_bio,
+    )
+    res["tacticalAnalytics"] = tactical
+    res["coachingPlaybook"] = generate_coaching_playbook(
+        players=players_meta,
+        rallies=rallies,
+        tactical=tactical,
+        pose_result=pose_res,
+        data_provenance=res.get("dataProvenance") or "hd_25fps_pose_racket_measured",
+    )
+
+
+@app.post("/api/projects/{project_id}/teach")
+def api_teach_project_ai(project_id: str, req: TeachActionRequest):
+    """Interactive User AI Teaching & Live Correction Loop (SpinLab Pro 4.0).
+
+    Lets the user directly correct AI whenever anything is off and teaches AI to remember:
+      - `set_handedness`: 1-click flip Player A or B Left/Right hand + saves player name to ai_teaching_memory.json!
+      - `swap_sides`: 1-click swap A <-> B sides for this rally / this game / from this rally onward!
+      - `set_table_quad`: Drag 4 corners on video frame -> learns table CIE-Lab surface color + updates homography/zones!
+      - `mark_non_table`: Mark a false-positive rally segment as replay/non-main-table and remove from stats!
+    """
+    entry, res = _load_project_by_id(project_id)
+    vpath, _ = _find_local_video_for_project(entry)
+    if vpath is None and entry["projectId"] == "demo_wtt" and WTT_DEMO_MP4.exists():
+        vpath = WTT_DEMO_MP4
+
+    action = (req.action or "").strip().lower()
+    message = ""
+
+    if action == "set_handedness":
+        p_side = (req.player or "").upper()
+        hand = (req.hand or "").lower()
+        if p_side not in ("A", "B") or hand not in ("left", "right"):
+            raise HTTPException(status_code=400, detail="請指定 player ('A'|'B') 與 hand ('left'|'right')")
+        pose_res = res.setdefault("poseTracking", {"enabled": True, "poseTimeline": [], "playerBiomechanics": {}})
+        p_bio = pose_res.setdefault("playerBiomechanics", {})
+        pb = p_bio.setdefault(p_side, {})
+        zh_hand = "左手持拍" if hand == "left" else "右手持拍"
+        pb["dominantHand"] = hand
+        pb["dominantHandLabel"] = zh_hand
+        pb["dominantHandConfidence"] = 1.0
+        pb["dominantHandSource"] = "user_taught"
+        pb["dominantHandEvidence"] = "🎓 使用者手動修正教學（AI 已永久記憶此選手持拍手）"
+
+        # Swap playWrist & domHand across poseTimeline
+        wr_idx = KP_L_WRIST if hand == "left" else KP_R_WRIST
+        for pf in (pose_res.get("poseTimeline") or []):
+            pd = (pf.get("players") or {}).get(p_side)
+            if pd:
+                pd["domHand"] = hand
+                pd["domHandConf"] = 1.0
+                kpts = pd.get("kpts")
+                if isinstance(kpts, list) and len(kpts) > wr_idx:
+                    pd["playWrist"] = [kpts[wr_idx][0], kpts[wr_idx][1]]
+
+        p_name = ((res.get("players") or {}).get(p_side) or f"選手 {p_side}").strip()
+        if req.remember:
+            save_handedness_teaching(CACHE_DIR, p_name, hand)
+        _recompute_zones_and_analytics(res)
+        message = f"🎓 已學會！{p_name} 設為「{zh_hand}」，並重算落點正反手與永久寫入 AI 教學記憶。"
+
+    elif action == "swap_sides":
+        scope = (req.scope or "game").lower()
+        rallies = res.get("rallies") or []
+        target_rids = set()
+        if scope == "rally" and req.rallyId is not None:
+            target_rids.add(int(req.rallyId))
+        elif scope == "game":
+            g_target = req.gameNum
+            if g_target is None and req.rallyId is not None:
+                for r in rallies:
+                    if int(r["id"]) == int(req.rallyId):
+                        g_target = int(r.get("gameNum") or 1)
+                        break
+            g_target = int(g_target or 1)
+            for r in rallies:
+                if int(r.get("gameNum") or 1) == g_target:
+                    target_rids.add(int(r["id"]))
+        elif scope == "from_rally" and req.rallyId is not None:
+            for r in rallies:
+                if int(r["id"]) >= int(req.rallyId):
+                    target_rids.add(int(r["id"]))
+        else:
+            for r in rallies:
+                target_rids.add(int(r["id"]))
+
+        if not target_rids:
+            raise HTTPException(status_code=400, detail="找不到要修正換邊的回合範圍")
+
+        orient = res.get("tableOrientation") or "horizontal_wtt"
+        def _flip_side_lbl(s: str) -> str:
+            return {"left": "right", "right": "left", "near": "far", "far": "near"}.get(s, s)
+
+        pose_res = res.setdefault("poseTracking", {"enabled": True, "poseTimeline": [], "playerBiomechanics": {}})
+        id_track = pose_res.setdefault("identityTracking", {})
+        slot_map_all = id_track.setdefault("slotToPlayer", {})
+        court_map_all = id_track.setdefault("rallyCourtSides", {})
+
+        for r in rallies:
+            rid = int(r["id"])
+            if rid not in target_rids:
+                continue
+            rk = str(rid)
+            cur_cs = r.get("courtSides") or ({"A": "left", "B": "right"} if orient == "horizontal_wtt" else {"A": "near", "B": "far"})
+            new_cs = {"A": _flip_side_lbl(cur_cs["A"]), "B": _flip_side_lbl(cur_cs["B"])}
+            r["courtSides"] = new_cs
+            r["sidesSwapped"] = not bool(r.get("sidesSwapped", False))
+            court_map_all[rk] = {"A": new_cs["A"], "B": new_cs["B"], "swapped": r["sidesSwapped"]}
+            cur_sm = slot_map_all.get(rk, {"slot0": "A", "slot1": "B"})
+            slot_map_all[rk] = {"slot0": cur_sm.get("slot1", "B"), "slot1": cur_sm.get("slot0", "A")}
+            for s in (r.get("strokeSequence") or []):
+                if s.get("player") == "A":
+                    s["player"] = "B"
+                elif s.get("player") == "B":
+                    s["player"] = "A"
+
+        # Swap A <-> B in poseTimeline & strokeEvents for affected rallies
+        for pf in (pose_res.get("poseTimeline") or []):
+            if int(pf.get("rallyId") or -1) in target_rids:
+                pf["sidesSwapped"] = not bool(pf.get("sidesSwapped", False))
+                pls = pf.get("players") or {}
+                pa, pb = pls.get("A"), pls.get("B")
+                new_pls: Dict[str, Any] = {}
+                if pb is not None:
+                    new_pls["A"] = pb
+                if pa is not None:
+                    new_pls["B"] = pa
+                pf["players"] = new_pls
+
+        for st in (res.get("strokeEvents") or []):
+            if int(st.get("rallyId") or -1) in target_rids:
+                st["player"] = "B" if st.get("player") == "A" else "A"
+        for st in (pose_res.get("strokeEvents") or []):
+            if int(st.get("rallyId") or -1) in target_rids:
+                st["player"] = "B" if st.get("player") == "A" else "A"
+
+        _recompute_zones_and_analytics(res)
+        message = f"🎓 已修正換邊！共更新 {len(target_rids)} 個回合的 A/B 選手歸屬、骨架標籤與落點區。"
+
+    elif action == "set_table_quad":
+        if not req.quad or len(req.quad) != 4:
+            raise HTTPException(status_code=400, detail="請提供 4 個球桌角點座標 [[tl_x,tl_y],[tr_x,tr_y],[br_x,br_y],[bl_x,bl_y]]")
+        ordered = order_quad_points(np.array(req.quad, dtype=np.float32))
+        clean_quad = [[round(float(np.clip(p[0], 0.0, 1.0)), 4), round(float(np.clip(p[1], 0.0, 1.0)), 4)] for p in ordered]
+        orient = res.get("tableOrientation") or "horizontal_wtt"
+        new_roi = quad_to_roi(clean_quad)
+        new_net = default_net_from_quad(clean_quad, orient)
+
+        # Sample real CIE-Lab color surface prior from the local video frame so future tracking locks instantly!
+        prior_obj: Dict[str, Any] = {"quad": clean_quad, "roi": new_roi}
+        if vpath and vpath.exists():
+            cap = cv2.VideoCapture(str(vpath))
+            if cap.isOpened():
+                if req.t is not None and req.t >= 0:
+                    cap.set(cv2.CAP_PROP_POS_MSEC, float(req.t) * 1000.0)
+                ok_f, frame_bgr = cap.read()
+                cap.release()
+                if ok_f and frame_bgr is not None:
+                    prior_obj = sample_table_color_prior(frame_bgr, clean_quad)
+
+        if req.remember:
+            src_key = f"yt_{entry['youtubeId']}" if entry.get("youtubeId") else (f"up_{entry['videoId']}" if entry.get("videoId") else entry["projectId"])
+            save_table_prior_teaching(CACHE_DIR, src_key, prior_obj)
+
+        res["tableQuad"] = clean_quad
+        res["tableNetLine"] = new_net
+        res["tableRoi"] = new_roi
+        # Update tableTimeline entries smoothly to the user-taught quad & net
+        tl = res.get("tableTimeline") or []
+        if tl:
+            for item in tl:
+                item["quad"] = clean_quad
+                item["netLine"] = new_net
+                item["roi"] = new_roi
+                item["confidence"] = 1.0
+                item["palette"] = "user_taught"
+        else:
+            res["tableTimeline"] = [
+                {"t": float(req.t or 0.0), "quad": clean_quad, "netLine": new_net, "roi": new_roi, "confidence": 1.0, "palette": "user_taught"}
+            ]
+        _recompute_zones_and_analytics(res)
+        lab_hint = f"（已取樣桌面色彩 Lab={prior_obj['labMean']}）" if prior_obj.get("labMean") else ""
+        message = f"🎓 已學會球桌四點位置！{lab_hint}已套用透視校正並重新計算全部落點區。"
+
+    elif action == "mark_non_table":
+        if req.rallyId is None:
+            raise HTTPException(status_code=400, detail="請指定要標記為非主球桌的 rallyId")
+        rid_del = int(req.rallyId)
+        rallies = res.get("rallies") or []
+        removed = [r for r in rallies if int(r["id"]) == rid_del]
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"找不到回合 #{rid_del}")
+        res["rallies"] = [r for r in rallies if int(r["id"]) != rid_del]
+        r0 = removed[0]
+        res.setdefault("replays", []).append(
+            {
+                "id": len(res.get("replays") or []) + 1,
+                "start": r0.get("start", 0.0),
+                "end": r0.get("end", 0.0),
+                "label": "使用者標記：非主球桌／重播片段",
+                "reason": "🎓 使用者手動教學排除非主球桌畫面",
+            }
+        )
+        res["bounceEvents"] = [b for b in (res.get("bounceEvents") or []) if int(b.get("rallyId") or -1) != rid_del]
+        res["impactEvents"] = [im for im in (res.get("impactEvents") or []) if int(im.get("rallyId") or -1) != rid_del]
+        res["strokeEvents"] = [st for st in (res.get("strokeEvents") or []) if int(st.get("rallyId") or -1) != rid_del]
+        _recompute_zones_and_analytics(res)
+        message = f"🎓 已將回合 #{rid_del} 標記為非主球桌並移出統計與純對決列表。"
+    else:
+        raise HTTPException(status_code=400, detail=f"不支援的教學動作：{action}")
+
+    updated = _save_project_record(
+        res,
+        project_id=entry["projectId"],
+        source_type=entry.get("sourceType") or "upload",
+        title=res.get("videoName") or entry.get("title"),
+        youtube_id=entry.get("youtubeId"),
+        youtube_url=entry.get("youtubeUrl"),
+        video_id=entry.get("videoId"),
+        source_path=str(vpath) if vpath else None,
+    )
+    return {
+        "ok": True,
+        "action": action,
+        "message": message,
+        "teachingMemory": load_teaching_memory(CACHE_DIR),
+        "project": _enrich_project_entry(updated),
+        "result": res,
+    }
 
 
 @app.get("/api/projects/{project_id}/export")

@@ -12,7 +12,7 @@
     rally:      { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' },
     unmeasured: { label: '主機位段 (未測板數)', color: '#94a3b8', bg: 'rgba(148,163,184,0.20)' }
   };
-  const BASE_DOC_TITLE = 'SpinLab Pro 3.2 — 整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與純球桌快看';
+  const BASE_DOC_TITLE = 'SpinLab Pro 4.0 — 動態四點球桌・每局並行・9 技動作即時戰況與互動教學';
 
   const state = {
     mode: 'empty', // 'empty' | 'video' | 'youtube' | 'imported-novideo'
@@ -44,10 +44,15 @@
     cancelAnalysis: false,
     activeJobId: null,
 
-    // Calibration ('table' | 'scoreboard' | null)
+    // Calibration ('table' 4-corner quad | 'scoreboard' rect | null)
     editTarget: null,
     roiDragStart: null,
+    editingQuad: null,
+    dragCornerIdx: -1,
     roi: { x: 0.28, y: 0.38, w: 0.44, h: 0.28 },
+    tableQuad: null,       // [[tl_x,tl_y],[tr_x,tr_y],[br_x,br_y],[bl_x,bl_y]]
+    tableNetLine: null,    // [[nt_x,nt_y],[nb_x,nb_y]]
+    tableTimeline: [],     // [{t, quad, netLine, roi, confidence, palette}, ...]
     scoreboardRoi: { x: 0.03, y: 0.855, w: 0.28, h: 0.115 },
 
     // Match & Perspective
@@ -79,8 +84,11 @@
     scoreTimeline: [],
     bounceEvents: [],
     impactEvents: [],
+    strokeEvents: [],
+    hardwarePlan: null,
+    teachingMemory: { playerHandedness: {}, tablePriors: {}, correctionsCount: 0 },
     bounceSummary: { total: 0, short: 0, long: 0 },
-    poseTracking: { enabled: false, poseTimeline: [], playerBiomechanics: {} },
+    poseTracking: { enabled: false, poseTimeline: [], strokeEvents: [], playerBiomechanics: {} },
     cleanCut: null,
     tacticalAnalytics: null,
     coachingPlaybook: null,
@@ -89,6 +97,8 @@
     userCalibratedTable: false,
     userCalibratedScoreboard: false,
     downloadFallbackReason: null,
+    lastTelemetryDomTs: 0,
+    lastSeqRallyKey: '',
 
     // Saved Memory Library & YouTube URL Lookup
     savedProjects: [],
@@ -201,6 +211,49 @@
     roiEditBanner: $('roi-edit-banner'),
     roiEditText: $('roi-edit-text'),
     btnRoiDone: $('btn-roi-done'),
+    btnRoiCancel: $('btn-roi-cancel'),
+
+    // v4.0 Live Right-Side Match Telemetry & Interactive AI Teaching DOM Refs
+    liveTableLockBadge: $('live-table-lock-badge'),
+    liveHwPlanBadge: $('live-hw-plan-badge'),
+    liveLeftCard: $('live-left-card'),
+    liveRightCard: $('live-right-card'),
+    liveLeftPosLbl: $('live-left-pos-lbl'),
+    liveRightPosLbl: $('live-right-pos-lbl'),
+    liveLeftServeBadge: $('live-left-serve-badge'),
+    liveRightServeBadge: $('live-right-serve-badge'),
+    liveLeftJersey: $('live-left-jersey'),
+    liveRightJersey: $('live-right-jersey'),
+    liveLeftName: $('live-left-name'),
+    liveRightName: $('live-right-name'),
+    liveLeftHand: $('live-left-hand'),
+    liveRightHand: $('live-right-hand'),
+    liveGamePill: $('live-game-pill'),
+    liveSwapTag: $('live-swap-tag'),
+    liveBallSpeed: $('live-ball-speed'),
+    liveBallSpin: $('live-ball-spin'),
+    liveBallZone: $('live-ball-zone'),
+    liveBallNetTiming: $('live-ball-net-timing'),
+    liveActAName: $('live-act-a-name'),
+    liveActBName: $('live-act-b-name'),
+    liveActAStance: $('live-act-a-stance'),
+    liveActBStance: $('live-act-b-stance'),
+    liveActACat: $('live-act-a-cat'),
+    liveActBCat: $('live-act-b-cat'),
+    liveActATech: $('live-act-a-tech'),
+    liveActBTech: $('live-act-b-tech'),
+    liveActAMetrics: $('live-act-a-metrics'),
+    liveActBMetrics: $('live-act-b-metrics'),
+    liveRallyTag: $('live-rally-tag'),
+    liveRallyStrokeSeq: $('live-rally-stroke-seq'),
+    teachMemorySummary: $('teach-memory-summary'),
+    btnTeachTableQuad: $('btn-teach-table-quad'),
+    btnTeachFlipA: $('btn-teach-flip-a'),
+    btnTeachFlipB: $('btn-teach-flip-b'),
+    lblTeachFlipA: $('lbl-teach-flip-a'),
+    lblTeachFlipB: $('lbl-teach-flip-b'),
+    btnTeachSwapSides: $('btn-teach-swap-sides'),
+    btnTeachNonTable: $('btn-teach-non-table'),
 
     timeCurrent: $('time-current'),
     timeDuration: $('time-duration'),
@@ -396,7 +449,7 @@
       stopTitleFlash();
       let tick = 0;
       state.titleFlashTimer = setInterval(() => {
-        document.title = tick % 2 === 0 ? `✅ 分析完成 (${ralliesN}回合) — SpinLab Pro 3.2` : BASE_DOC_TITLE;
+        document.title = tick % 2 === 0 ? `✅ 分析完成 (${ralliesN}回合) — SpinLab Pro 4.0` : BASE_DOC_TITLE;
         tick++;
         if (tick >= 24) stopTitleFlash();
       }, 900);
@@ -404,7 +457,7 @@
       // Native desktop / browser notification
       try {
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          const n = new Notification('SpinLab Pro 3.2 — 整場完整分析完成！', {
+          const n = new Notification('SpinLab Pro 4.0 — 整場完整分析完成！', {
             body: `${titleStr}：辨識 ${ralliesN} 回合、排除 ${replaysN} 重播、骨架 ${poseN} 格、球軌 ${ballN} 點。點擊立即回看純球桌對決！`
           });
           n.onclick = () => {
@@ -955,7 +1008,7 @@
     } else if (prov === 'hd_25fps_pose_racket_measured' || prov === 'hd_25fps_ball_tracking') {
       el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-emerald-500/35 bg-emerald-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
       el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-emerald-500/20 text-emerald-300 shrink-0';
-      el.provenanceBadge.textContent = poseOn ? 'v3.1 25fps 球體彈跳 ＋ RTMO-s 骨架/球拍實測' : '25fps 真實球體彈跳實測';
+      el.provenanceBadge.textContent = poseOn ? 'v4.0 動態四點球桌 ＋ 25fps 球軌 ＋ 9 技骨架實測' : 'v4.0 動態四點球桌 ＋ 25fps 球軌實測';
       const poseTxt = poseOn
         ? `｜RTMO-s 骨架覆蓋率 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%`
         : '';
@@ -1005,7 +1058,164 @@
     }
   }
 
-  function applyAnalysisResult(res, { autoPureDuel = false } = {}) {
+  function roiToDefaultQuad(roi, orient) {
+    const x = roi?.x ?? 0.34, y = roi?.y ?? 0.41, w = roi?.w ?? 0.32, h = roi?.h ?? 0.22;
+    const taper = orient === 'horizontal_wtt' ? 0.08 : 0.14;
+    return [
+      [+(x + w * taper).toFixed(4), +y.toFixed(4)],
+      [+(x + w * (1 - taper)).toFixed(4), +y.toFixed(4)],
+      [+(x + w).toFixed(4), +(y + h).toFixed(4)],
+      [+x.toFixed(4), +(y + h).toFixed(4)]
+    ];
+  }
+
+  function quadToRoi(quad) {
+    const xs = quad.map((p) => p[0]);
+    const ys = quad.map((p) => p[1]);
+    const x0 = Math.max(0, Math.min(...xs));
+    const x1 = Math.min(1, Math.max(...xs));
+    const y0 = Math.max(0, Math.min(...ys));
+    const y1 = Math.min(1, Math.max(...ys));
+    return { x: +x0.toFixed(4), y: +y0.toFixed(4), w: +Math.max(0.05, x1 - x0).toFixed(4), h: +Math.max(0.04, y1 - y0).toFixed(4) };
+  }
+
+  function defaultNetFromQuad(quad, orient) {
+    const [tl, tr, br, bl] = quad;
+    if (orient === 'horizontal_wtt') {
+      return [
+        [+((tl[0] + tr[0]) * 0.5).toFixed(4), +((tl[1] + tr[1]) * 0.5).toFixed(4)],
+        [+((bl[0] + br[0]) * 0.5).toFixed(4), +((bl[1] + br[1]) * 0.5).toFixed(4)]
+      ];
+    }
+    return [
+      [+((tl[0] + bl[0]) * 0.5).toFixed(4), +((tl[1] + bl[1]) * 0.5).toFixed(4)],
+      [+((tr[0] + br[0]) * 0.5).toFixed(4), +((tr[1] + br[1]) * 0.5).toFixed(4)]
+    ];
+  }
+
+  function getTableStateAt(t) {
+    const orient = getResolvedOrientation();
+    if (state.editTarget === 'table' && state.editingQuad && state.editingQuad.length === 4) {
+      return {
+        quad: state.editingQuad,
+        netLine: defaultNetFromQuad(state.editingQuad, orient),
+        confidence: 1.0,
+        palette: 'editing'
+      };
+    }
+    const tl = state.tableTimeline;
+    if (tl && tl.length) {
+      let lo = 0, hi = tl.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (tl[mid].t < t) lo = mid + 1;
+        else hi = mid;
+      }
+      const f1 = tl[lo];
+      const f0 = lo > 0 ? tl[lo - 1] : f1;
+      const span = f1.t - f0.t;
+      if (span > 0.001 && span <= 2.5 && t >= f0.t && t <= f1.t && f0.quad && f1.quad) {
+        const alpha = Math.max(0, Math.min(1, (t - f0.t) / span));
+        const q = f0.quad.map((p, idx) => [
+          p[0] + (f1.quad[idx][0] - p[0]) * alpha,
+          p[1] + (f1.quad[idx][1] - p[1]) * alpha
+        ]);
+        const net = (f0.netLine && f1.netLine)
+          ? f0.netLine.map((p, idx) => [
+              p[0] + (f1.netLine[idx][0] - p[0]) * alpha,
+              p[1] + (f1.netLine[idx][1] - p[1]) * alpha
+            ])
+          : defaultNetFromQuad(q, orient);
+        return { quad: q, netLine: net, confidence: f1.confidence ?? 0.85, palette: f1.palette || 'tracked' };
+      }
+      const nearest = Math.abs(t - f0.t) <= Math.abs(t - f1.t) ? f0 : f1;
+      if (nearest && nearest.quad) {
+        return {
+          quad: nearest.quad,
+          netLine: nearest.netLine || defaultNetFromQuad(nearest.quad, orient),
+          confidence: nearest.confidence ?? 0.8,
+          palette: nearest.palette || 'tracked'
+        };
+      }
+    }
+    const q = (state.tableQuad && state.tableQuad.length === 4) ? state.tableQuad : roiToDefaultQuad(state.roi, orient);
+    return {
+      quad: q,
+      netLine: state.tableNetLine || defaultNetFromQuad(q, orient),
+      confidence: state.tableQuad ? 0.8 : 0.5,
+      palette: state.tableQuad ? 'static_quad' : 'default_roi'
+    };
+  }
+
+  function updateTeachingMemorySummaryUI() {
+    const mem = state.teachingMemory || {};
+    const pCnt = Object.keys(mem.playerHandedness || {}).length;
+    const tCnt = Object.keys(mem.tablePriors || {}).length;
+    if (el.teachMemorySummary) {
+      el.teachMemorySummary.textContent = `記憶庫：${pCnt} 選手 / ${tCnt} 球桌`;
+    }
+    const pA = (state.players?.A || 'A').slice(0, 10);
+    const pB = (state.players?.B || 'B').slice(0, 10);
+    const bioA = state.poseTracking?.playerBiomechanics?.A;
+    const bioB = state.poseTracking?.playerBiomechanics?.B;
+    const hA = bioA?.dominantHand === 'left' ? '左' : '右';
+    const hB = bioB?.dominantHand === 'left' ? '左' : '右';
+    if (el.lblTeachFlipA) el.lblTeachFlipA.textContent = `✋ ${pA}(${hA})⇄改`;
+    if (el.lblTeachFlipB) el.lblTeachFlipB.textContent = `✋ ${pB}(${hB})⇄改`;
+  }
+
+  async function loadHealthAndTeachingMemory() {
+    try {
+      const resp = await fetch('/api/health');
+      if (resp.ok) {
+        const h = await resp.json();
+        if (h.hardware && el.liveHwPlanBadge && !state.hardwarePlan) {
+          el.liveHwPlanBadge.textContent = `⚡ ${h.hardware.label}`;
+        }
+      }
+    } catch (_) {}
+    try {
+      const resp = await fetch('/api/teaching-memory');
+      if (resp.ok) {
+        state.teachingMemory = await resp.json();
+        updateTeachingMemorySummaryUI();
+      }
+    } catch (_) {}
+  }
+
+  async function sendTeachAction(payload) {
+    if (!state.projectId) {
+      showToast('請先完成或載入一個分析專案，即可一鍵教 AI 修正與記憶！', 'warn');
+      return null;
+    }
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}/teach`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || 'AI 教學修正失敗');
+      }
+      const data = await resp.json();
+      if (data.teachingMemory) state.teachingMemory = data.teachingMemory;
+      if (data.result) {
+        const keepTime = state.currentTime;
+        applyAnalysisResult(data.result, { autoPureDuel: false, preserveTime: true });
+        state.currentTime = keepTime;
+        renderCurrentFrame();
+      }
+      updateTeachingMemorySummaryUI();
+      showToast(data.message || '🎓 AI 已學會並立即套用修正！', 'success');
+      return data;
+    } catch (err) {
+      showToast(`教學修正失敗：${err.message}`, 'error');
+      return null;
+    }
+  }
+
+  function applyAnalysisResult(res, { autoPureDuel = false, preserveTime = false } = {}) {
     if (!res) return;
     if (res.projectId) state.projectId = res.projectId;
     if (res.videoId) state.uploadedVideoId = res.videoId;
@@ -1017,6 +1227,9 @@
     if (res.duration && res.duration > 0) state.duration = res.duration;
     if (res.players) state.players = res.players;
     if (res.tableRoi) state.roi = res.tableRoi;
+    state.tableQuad = res.tableQuad || (res.tableRoi ? roiToDefaultQuad(res.tableRoi, res.tableOrientation || 'horizontal_wtt') : null);
+    state.tableNetLine = res.tableNetLine || (state.tableQuad ? defaultNetFromQuad(state.tableQuad, res.tableOrientation || 'horizontal_wtt') : null);
+    state.tableTimeline = res.tableTimeline || [];
     if (res.scoreboardRoi) state.scoreboardRoi = res.scoreboardRoi;
     if (typeof res.mainCamCoverage === 'number') state.mainCamCoverage = res.mainCamCoverage;
     if (res.streamUrl) state.rawStreamUrl = res.streamUrl;
@@ -1028,17 +1241,24 @@
     state.scoreTimeline = res.scoreTimeline || [];
     state.bounceEvents = res.bounceEvents || [];
     state.impactEvents = res.impactEvents || [];
+    state.poseTracking = res.poseTracking || { enabled: false, poseTimeline: [], strokeEvents: [], playerBiomechanics: {} };
+    state.strokeEvents = res.strokeEvents || state.poseTracking.strokeEvents || [];
+    state.hardwarePlan = res.hardwarePlan || state.poseTracking.hardwarePlan || null;
     state.bounceSummary = res.bounceSummary || {
       total: state.bounceEvents.length,
       short: state.bounceEvents.filter((b) => b.isShort).length,
       long: state.bounceEvents.filter((b) => !b.isShort).length
     };
-    state.poseTracking = res.poseTracking || { enabled: false, poseTimeline: [], playerBiomechanics: {} };
     state.cleanCut = res.cleanCut || null;
     state.tacticalAnalytics = res.tacticalAnalytics || null;
     state.coachingPlaybook = res.coachingPlaybook || null;
     state.energySeries = res.energySeries || [];
     state.ballTracks = res.ballTracks || [];
+    state.lastSeqRallyKey = '';
+
+    if (state.hardwarePlan && el.liveHwPlanBadge) {
+      el.liveHwPlanBadge.textContent = `⚡ ${state.hardwarePlan.summary}`;
+    }
 
     if (!state.cleanCut) state.videoSourceMode = 'raw';
 
@@ -1055,8 +1275,14 @@
     updateOverlayTrackStatusPill();
     updatePerspectiveUI();
     updateOneClickButtonsUI();
+    updateTeachingMemorySummaryUI();
     syncStageCanvasSizes();
     renderAllAnalytics();
+
+    if (preserveTime) {
+      renderCurrentFrame();
+      return;
+    }
 
     // Auto-switch into ultra-fast Pure Center-Table Duel cut MP4 when enabled & available!
     if (autoPureDuel && state.pureDuelOnly && hasFixedTableCutAvailable()) {
@@ -1514,6 +1740,7 @@
           sampleFps: state.settings.fps,
           sensitivity: state.settings.sensitivity,
           tableRoi: state.userCalibratedTable ? state.roi : null,
+          tableQuad: state.userCalibratedTable ? state.tableQuad : null,
           scoreboardRoi: state.userCalibratedScoreboard ? state.scoreboardRoi : null,
           tableOrientation: state.settings.tableOrientation,
           enableHighFpsTracking: true,
@@ -1661,6 +1888,7 @@
           videoId: state.uploadedVideoId,
           videoName: state.videoName || state.uploadedFile?.name || '本機比賽影片',
           tableRoi: state.userCalibratedTable ? state.roi : null,
+          tableQuad: state.userCalibratedTable ? state.tableQuad : null,
           scoreboardRoi: state.userCalibratedScoreboard ? state.scoreboardRoi : null,
           tableOrientation: state.settings.tableOrientation,
           sensitivity: state.settings.sensitivity,
@@ -1978,6 +2206,327 @@
     });
   }
 
+  function drawDynamicTableQuadOverlay(ctx, t, w, h, orient) {
+    if (!state.settings.showGrid && state.editTarget !== 'table') return null;
+    const tState = getTableStateAt(t);
+    if (!tState || !tState.quad || tState.quad.length !== 4) return null;
+
+    const isEditing = state.editTarget === 'table';
+    const q = tState.quad.map((p) => [p[0] * w, p[1] * h]);
+    const [tl, tr, br, bl] = q;
+    const lerpPt = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+
+    ctx.save();
+    // Subtle translucent fill so user can immediately see whether table quad aligns with the real playing surface
+    ctx.beginPath();
+    ctx.moveTo(tl[0], tl[1]);
+    ctx.lineTo(tr[0], tr[1]);
+    ctx.lineTo(br[0], br[1]);
+    ctx.lineTo(bl[0], bl[1]);
+    ctx.closePath();
+    ctx.fillStyle = isEditing ? 'rgba(217,70,239,0.22)' : 'rgba(192,38,211,0.08)';
+    ctx.fill();
+
+    // Crisp outer neon purple/magenta 4-corner border (matches WTT visual language!)
+    ctx.strokeStyle = isEditing ? '#f0abfc' : 'rgba(217,70,239,0.88)';
+    ctx.lineWidth = isEditing ? 2.8 : 2.1;
+    ctx.shadowColor = 'rgba(217,70,239,0.55)';
+    ctx.shadowBlur = isEditing ? 10 : 6;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Perspective 6-zone inner short/long grid
+    ctx.strokeStyle = 'rgba(251,191,36,0.42)';
+    ctx.lineWidth = 1.0;
+    ctx.setLineDash([3, 3]);
+    if (orient === 'horizontal_wtt') {
+      [0.25, 0.75].forEach((f) => {
+        const ptTop = lerpPt(tl, tr, f);
+        const ptBot = lerpPt(bl, br, f);
+        ctx.beginPath();
+        ctx.moveTo(ptTop[0], ptTop[1]);
+        ctx.lineTo(ptBot[0], ptBot[1]);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(34,211,238,0.25)';
+      [1 / 3, 2 / 3].forEach((f) => {
+        const ptL = lerpPt(tl, bl, f);
+        const ptR = lerpPt(tr, br, f);
+        ctx.beginPath();
+        ctx.moveTo(ptL[0], ptL[1]);
+        ctx.lineTo(ptR[0], ptR[1]);
+        ctx.stroke();
+      });
+    } else {
+      [0.25, 0.75].forEach((f) => {
+        const ptL = lerpPt(tl, bl, f);
+        const ptR = lerpPt(tr, br, f);
+        ctx.beginPath();
+        ctx.moveTo(ptL[0], ptL[1]);
+        ctx.lineTo(ptR[0], ptR[1]);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(34,211,238,0.25)';
+      [1 / 3, 2 / 3].forEach((f) => {
+        const ptT = lerpPt(tl, tr, f);
+        const ptB = lerpPt(bl, br, f);
+        ctx.beginPath();
+        ctx.moveTo(ptT[0], ptT[1]);
+        ctx.lineTo(ptB[0], ptB[1]);
+        ctx.stroke();
+      });
+    }
+
+    // Center Net Line (crisp emerald green!)
+    const net = tState.netLine || defaultNetFromQuad(tState.quad, orient);
+    if (net && net.length === 2) {
+      ctx.beginPath();
+      ctx.moveTo(net[0][0] * w, net[0][1] * h);
+      ctx.lineTo(net[1][0] * w, net[1][1] * h);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.6;
+      ctx.shadowColor = 'rgba(16,185,129,0.65)';
+      ctx.shadowBlur = 8;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    // Compact table lock pill above top edge
+    if (state.settings.showLabels || isEditing) {
+      const topMid = lerpPt(tl, tr, 0.5);
+      const badgeTxt = isEditing
+        ? '📐 拖曳四個角點對準球桌'
+        : (tState.palette === 'user_taught'
+          ? '🎓 球桌已教學鎖定'
+          : `🟣 球桌鎖定 ${Math.round((tState.confidence || 0.8) * 100)}%`);
+      ctx.font = '700 10px Inter, Noto Sans TC, sans-serif';
+      const tw = ctx.measureText(badgeTxt).width + 12;
+      const bx = Math.max(4, Math.min(w - tw - 4, topMid[0] - tw * 0.5));
+      const by = Math.max(18, topMid[1] - 12);
+      ctx.fillStyle = isEditing ? 'rgba(162,28,175,0.92)' : 'rgba(15,23,42,0.84)';
+      ctx.strokeStyle = 'rgba(217,70,239,0.75)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by - 12, tw, 17, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f5d0fe';
+      ctx.textAlign = 'left';
+      ctx.fillText(badgeTxt, bx + 6, by);
+    }
+
+    // Draggable 4-corner handles when editing!
+    if (isEditing) {
+      const labels = ['① 左上', '② 右上', '③ 右下', '④ 左下'];
+      q.forEach((pt, idx) => {
+        const active = state.dragCornerIdx === idx;
+        ctx.beginPath();
+        ctx.arc(pt[0], pt[1], active ? 11 : 9, 0, Math.PI * 2);
+        ctx.fillStyle = active ? '#34d399' : '#f0abfc';
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.font = '800 10px Inter, Noto Sans TC, sans-serif';
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.fillText(labels[idx], pt[0], pt[1] + (idx < 2 ? -14 : 20));
+      });
+    } else {
+      // Subtle crisp corner dots so user can verify perspective lock at a glance
+      q.forEach((pt) => {
+        ctx.beginPath();
+        ctx.arc(pt[0], pt[1], 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#f0abfc';
+        ctx.fill();
+      });
+    }
+
+    ctx.restore();
+    return tState;
+  }
+
+  function updateLiveTelemetryPanel(t, activeRally, recentPt, tableState) {
+    if (!el.liveTableLockBadge) return;
+    const nowMs = performance.now();
+    // Throttle rapid RAF DOM updates to ~14Hz while still updating immediately when paused/seeking
+    if (state.isPlaying && (nowMs - state.lastTelemetryDomTs) < 70) return;
+    state.lastTelemetryDomTs = nowMs;
+
+    const orient = getResolvedOrientation();
+    const bioA = state.poseTracking?.playerBiomechanics?.A || {};
+    const bioB = state.poseTracking?.playerBiomechanics?.B || {};
+    const nameA = state.players?.A || '選手 A';
+    const nameB = state.players?.B || '選手 B';
+
+    // 1. Table lock status pill
+    if (tableState) {
+      if (tableState.palette === 'user_taught') {
+        el.liveTableLockBadge.textContent = '🎓 球桌教學鎖定';
+        el.liveTableLockBadge.className = 'px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/45 text-[10px] font-mono';
+      } else {
+        const pct = Math.round((tableState.confidence || 0.75) * 100);
+        el.liveTableLockBadge.textContent = `🟣 球桌鎖定 ${pct}%`;
+        el.liveTableLockBadge.className = 'px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/35 text-[10px] font-mono';
+      }
+    }
+
+    // 2. Find nearest pose frame around t
+    let poseFrame = null;
+    const ptl = state.poseTracking?.poseTimeline || [];
+    if (ptl.length) {
+      let lo = 0, hi = ptl.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (ptl[mid].t < t) lo = mid + 1;
+        else hi = mid;
+      }
+      const c1 = ptl[lo];
+      const c0 = lo > 0 ? ptl[lo - 1] : c1;
+      const cand = Math.abs(t - c0.t) <= Math.abs(t - c1.t) ? c0 : c1;
+      if (cand && Math.abs(t - cand.t) <= 1.2) poseFrame = cand;
+    }
+
+    // 3. Determine who is on Left/Near vs Right/Far & who is Serving (swap-aware!)
+    const rRef = activeRally || state.rallies.find((r) => t >= r.start - 1.5 && t <= r.end + 1.5) || state.rallies[0];
+    const swapped = !!(poseFrame?.sidesSwapped ?? rRef?.sidesSwapped);
+    const courtA = rRef?.courtSides?.A || poseFrame?.players?.A?.courtSide || (swapped ? (orient === 'horizontal_wtt' ? 'right' : 'far') : (orient === 'horizontal_wtt' ? 'left' : 'near'));
+    const aIsLeft = (courtA === 'left' || courtA === 'near');
+    const leftId = aIsLeft ? 'A' : 'B';
+    const rightId = aIsLeft ? 'B' : 'A';
+    const leftBio = leftId === 'A' ? bioA : bioB;
+    const rightBio = rightId === 'A' ? bioA : bioB;
+    const leftName = leftId === 'A' ? nameA : nameB;
+    const rightName = rightId === 'A' ? nameA : nameB;
+
+    // Server from active rally or scoreTimeline
+    let curServer = rRef?.server || null;
+    if (!curServer && state.scoreTimeline?.length) {
+      const nearSb = state.scoreTimeline.find((s) => Math.abs(s.t - t) <= 4.0);
+      if (nearSb?.server) curServer = nearSb.server;
+    }
+
+    if (el.liveLeftPosLbl) el.liveLeftPosLbl.textContent = orient === 'horizontal_wtt' ? `左側 · ${leftId}` : `近端 · ${leftId}`;
+    if (el.liveRightPosLbl) el.liveRightPosLbl.textContent = orient === 'horizontal_wtt' ? `右側 · ${rightId}` : `遠端 · ${rightId}`;
+    if (el.liveLeftName) el.liveLeftName.textContent = leftName;
+    if (el.liveRightName) el.liveRightName.textContent = rightName;
+    if (el.liveLeftJersey) el.liveLeftJersey.style.background = leftBio.jerseyColorHex || (leftId === 'A' ? '#38bdf8' : '#f59e0b');
+    if (el.liveRightJersey) el.liveRightJersey.style.background = rightBio.jerseyColorHex || (rightId === 'A' ? '#38bdf8' : '#f59e0b');
+
+    const fmtHand = (bio) => {
+      if (!bio?.dominantHand) return '自動識別持拍手';
+      const lbl = bio.dominantHand === 'left' ? '左手持拍' : '右手持拍';
+      const src = bio.dominantHandSource === 'user_taught' ? '🎓已教' : `${Math.round((bio.dominantHandConfidence || 0.85) * 100)}%`;
+      return `${lbl} · ${src}`;
+    };
+    if (el.liveLeftHand) el.liveLeftHand.textContent = fmtHand(leftBio);
+    if (el.liveRightHand) el.liveRightHand.textContent = fmtHand(rightBio);
+
+    const leftServing = curServer === leftId;
+    const rightServing = curServer === rightId;
+    if (el.liveLeftServeBadge) el.liveLeftServeBadge.classList.toggle('hidden', !leftServing);
+    if (el.liveRightServeBadge) el.liveRightServeBadge.classList.toggle('hidden', !rightServing);
+    if (el.liveLeftCard) {
+      el.liveLeftCard.className = leftServing
+        ? 'col-span-5 rounded-md px-2 py-1.5 bg-amber-500/12 border border-amber-400/60 transition'
+        : 'col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 transition';
+    }
+    if (el.liveRightCard) {
+      el.liveRightCard.className = rightServing
+        ? 'col-span-5 rounded-md px-2 py-1.5 bg-amber-500/12 border border-amber-400/60 text-right transition'
+        : 'col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 text-right transition';
+    }
+    if (el.liveGamePill) el.liveGamePill.textContent = `G${rRef?.gameNum || 1}`;
+    if (el.liveSwapTag) el.liveSwapTag.classList.toggle('hidden', !swapped);
+
+    // 4. Live Ball Physics (Speed, Spin, Zone, Net Clearance / Timing)
+    let nearBounce = null;
+    for (let i = (state.bounceEvents?.length || 0) - 1; i >= 0; i--) {
+      const b = state.bounceEvents[i];
+      if (b.t <= t + 0.12 && (t - b.t) <= 2.2) { nearBounce = b; break; }
+    }
+    let nearImpact = null;
+    for (let i = (state.impactEvents?.length || 0) - 1; i >= 0; i--) {
+      const im = state.impactEvents[i];
+      if (im.t <= t + 0.12 && (t - im.t) <= 2.0) { nearImpact = im; break; }
+    }
+    const ptSpd = recentPt ? (recentPt.speed ?? recentPt.speedKmh ?? 0) : 0;
+    const spdVal = ptSpd > 2 ? Math.round(ptSpd) : (nearImpact?.outSpeedKmh > 2 ? Math.round(nearImpact.outSpeedKmh) : (activeRally?.peakSpeed || null));
+    if (el.liveBallSpeed) el.liveBallSpeed.textContent = spdVal ? `${spdVal} km/h` : '--';
+    const SPIN_ZH = {
+      heavy_topspin: '強前衝上旋',
+      topspin_loop: '弧圈上旋',
+      topspin_drive: '上旋快攻',
+      backspin_push: '下旋切搓',
+      flat_smash: '平擊爆沖',
+      float_block: '快帶擋球',
+    };
+    const rawSpin = nearBounce?.spinLabel || activeRally?.dominantSpin || '';
+    if (el.liveBallSpin) el.liveBallSpin.textContent = SPIN_ZH[rawSpin] || rawSpin || '--';
+    if (el.liveBallZone) el.liveBallZone.textContent = nearBounce?.zone || recentPt?.zone || activeRally?.zone || '--';
+    if (el.liveBallNetTiming) {
+      const netStr = nearBounce?.netClearanceCm ? `${nearBounce.netClearanceCm}cm` : (recentPt?.netClearanceCm ? `${recentPt.netClearanceCm}cm` : '');
+      const timStr = nearImpact?.timingLabel || recentPt?.contactTiming || '';
+      el.liveBallNetTiming.textContent = [netStr, timStr].filter(Boolean).join(' · ') || '--';
+    }
+
+    // 5. Dual-Player Real-Time Skeleton 9-Technique Stroke Display (發/擰/撕/拉/殺/切/削/挑/防 + 正反手!)
+    const findRecentStrokeFor = (pId) => {
+      const pFrameAct = poseFrame?.players?.[pId]?.activeStroke;
+      if (pFrameAct) return pFrameAct;
+      const evs = state.strokeEvents || [];
+      for (let i = evs.length - 1; i >= 0; i--) {
+        const s = evs[i];
+        if (s.player === pId && s.t <= t + 0.15 && (t - s.t) <= 2.2) return s;
+      }
+      return null;
+    };
+
+    const updatePlayerActionCard = (pId, pName, nameEl, stanceEl, catEl, techEl, metEl) => {
+      const pd = poseFrame?.players?.[pId] || null;
+      const stk = findRecentStrokeFor(pId);
+      if (nameEl) nameEl.textContent = `${pName}`;
+      const distVal = pd?.distTableM ?? pd?.distToTableM ?? null;
+      const distStr = distVal != null
+        ? `${distVal < 0.9 ? '近台' : distVal <= 1.65 ? '中台' : '遠台'} ${distVal.toFixed(1)}m`
+        : (stk?.stanceZone || '--');
+      if (stanceEl) stanceEl.textContent = distStr;
+      if (catEl) catEl.textContent = stk?.categoryZh || (pd?.racket?.phase === 'contact' ? '擊' : '--');
+      if (techEl) techEl.textContent = stk?.techniqueLabel || (pd ? '準備／移動中' : '待偵測動作');
+      const rkVal = pd?.racket?.speedMs ?? pd?.racketSpeedMs ?? stk?.racketSpeedMs ?? null;
+      const rkSpd = rkVal ? `${Number(rkVal).toFixed(1)}m/s` : '--';
+      const knStr = pd?.kneeDeg != null ? `${Math.round(pd.kneeDeg)}°` : '--';
+      const elStr = pd?.elbowDeg != null ? `${Math.round(pd.elbowDeg)}°` : '--';
+      if (metEl) metEl.textContent = `拍速 ${rkSpd} · 膝 ${knStr} 肘 ${elStr}`;
+    };
+    updatePlayerActionCard('A', nameA, el.liveActAName, el.liveActAStance, el.liveActACat, el.liveActATech, el.liveActAMetrics);
+    updatePlayerActionCard('B', nameB, el.liveActBName, el.liveActBStance, el.liveActBCat, el.liveActBTech, el.liveActBMetrics);
+
+    // 6. Current Rally Stroke-by-Stroke Sequence Chips
+    const rallySeq = (rRef?.strokeSequence && rRef.strokeSequence.length)
+      ? rRef.strokeSequence
+      : (rRef ? (state.strokeEvents || []).filter((s) => Number(s.rallyId) === Number(rRef.id)) : []);
+    const seqKey = rRef ? `${rRef.id}_${rallySeq.length}` : 'none';
+    if (el.liveRallyTag) el.liveRallyTag.textContent = rRef ? `回合 #${rRef.id} (${rRef.strokes || rallySeq.length || 0}板)` : '回合 --';
+    if (el.liveRallyStrokeSeq && seqKey !== state.lastSeqRallyKey) {
+      state.lastSeqRallyKey = seqKey;
+      if (!rallySeq.length) {
+        el.liveRallyStrokeSeq.innerHTML = '<span class="text-slate-500">本回合尚無骨架擊球事件（可檢視下方技術統計或切換回合）</span>';
+      } else {
+        el.liveRallyStrokeSeq.innerHTML = rallySeq.map((s, idx) => {
+          const isA = s.player === 'A';
+          const cls = isA
+            ? 'bg-cyan-500/18 text-cyan-200 border-cyan-500/45 hover:bg-cyan-500/30'
+            : 'bg-amber-500/18 text-amber-200 border-amber-500/45 hover:bg-amber-500/30';
+          const isFH = s.handSide === 'FH' || s.side === '正手';
+          return `${idx > 0 ? '<span class="text-slate-600">→</span>' : ''}<button type="button" class="btn-jump-time shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold transition cursor-pointer ${cls}" data-time="${s.t}" title="${escapeHtml(s.techniqueLabel)} (${s.stanceZone || ''} · 拍速 ${s.racketSpeedMs || 0}m/s)"><span>${s.player}</span><span class="px-1 rounded bg-slate-950/70">${escapeHtml(s.categoryZh || '?')}</span><span>${isFH ? '正' : '反'}</span></button>`;
+        }).join('');
+      }
+    }
+  }
+
   function renderOverlayCanvas(t) {
     const ctx = el.overlayCanvas.getContext('2d');
     const stageW = el.overlayCanvas.width;
@@ -1986,97 +2535,22 @@
 
     if (state.mode === 'empty' || state.mode === 'imported-novideo') {
       updateSyncedScoreboardAndVerdict(t);
+      updateLiveTelemetryPanel(t, null, null, null);
       return;
     }
 
-    // Map all normalized coordinates onto the EXACT rendered video rectangle (fixes 4:3 & 9:16 portrait videos!)
     const { ox, oy, rw: w, rh: h } = getVideoRenderRect(stageW, stageH);
-
-    // Draw full overlay on local/downloaded HD MP4s, OR in YouTube mode when calibrating or imported pose/ball exists
-    const hasTrackedData = (state.poseTracking?.poseTimeline?.length || 0) > 0 || (state.ballTracks?.length || 0) > 0;
+    const hasTrackedData = (state.poseTracking?.poseTimeline?.length || 0) > 0 || (state.ballTracks?.length || 0) > 0 || (state.tableTimeline?.length || 0) > 0;
     const showFullOverlay = state.mode === 'video' || state.editTarget !== null || hasTrackedData;
     const orient = getResolvedOrientation();
+    let tableState = null;
 
     if (showFullOverlay) {
       ctx.save();
       ctx.translate(ox, oy);
 
-      // 1. Table ROI & Orientation-Accurate Short/Long Grid
-      const rx = state.roi.x * w, ry = state.roi.y * h, rw = state.roi.w * w, rh = state.roi.h * h;
-      if (state.settings.showGrid || state.editTarget === 'table') {
-        ctx.save();
-        ctx.strokeStyle = state.editTarget === 'table' ? '#fbbf24' : 'rgba(34,211,238,0.48)';
-        ctx.lineWidth = state.editTarget === 'table' ? 2.5 : 1.3;
-        ctx.setLineDash([5, 4]);
-        ctx.strokeRect(rx, ry, rw, rh);
-        ctx.setLineDash([]);
-
-        if (orient === 'horizontal_wtt') {
-          ctx.strokeStyle = 'rgba(248,250,252,0.55)';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(rx + rw * 0.5, ry - 4);
-          ctx.lineTo(rx + rw * 0.5, ry + rh + 4);
-          ctx.stroke();
-
-          ctx.strokeStyle = 'rgba(251,191,36,0.38)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([3, 3]);
-          [0.25, 0.75].forEach((f) => {
-            ctx.beginPath();
-            ctx.moveTo(rx + rw * f, ry);
-            ctx.lineTo(rx + rw * f, ry + rh);
-            ctx.stroke();
-          });
-          ctx.setLineDash([]);
-
-          ctx.strokeStyle = 'rgba(34,211,238,0.22)';
-          for (let r = 1; r <= 2; r++) {
-            ctx.beginPath();
-            ctx.moveTo(rx, ry + (rh * r) / 3);
-            ctx.lineTo(rx + rw, ry + (rh * r) / 3);
-            ctx.stroke();
-          }
-
-          ctx.fillStyle = 'rgba(226,232,240,0.72)';
-          ctx.font = '600 9px Inter, sans-serif';
-          ctx.textAlign = 'center';
-          const lblY = Math.max(12, ry - 5);
-          ctx.fillText('長球', rx + rw * 0.125, lblY);
-          ctx.fillStyle = 'rgba(34,211,238,0.85)';
-          ctx.fillText('短球', rx + rw * 0.375, lblY);
-          ctx.fillText('短球', rx + rw * 0.625, lblY);
-          ctx.fillStyle = 'rgba(226,232,240,0.72)';
-          ctx.fillText('長球', rx + rw * 0.875, lblY);
-        } else {
-          ctx.strokeStyle = 'rgba(248,250,252,0.55)';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(rx - 4, ry + rh * 0.5);
-          ctx.lineTo(rx + rw + 4, ry + rh * 0.5);
-          ctx.stroke();
-
-          ctx.strokeStyle = 'rgba(251,191,36,0.38)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([3, 3]);
-          [0.25, 0.75].forEach((f) => {
-            ctx.beginPath();
-            ctx.moveTo(rx, ry + rh * f);
-            ctx.lineTo(rx + rw, ry + rh * f);
-            ctx.stroke();
-          });
-          ctx.setLineDash([]);
-
-          ctx.strokeStyle = 'rgba(34,211,238,0.22)';
-          for (let c = 1; c <= 2; c++) {
-            ctx.beginPath();
-            ctx.moveTo(rx + (rw * c) / 3, ry);
-            ctx.lineTo(rx + (rw * c) / 3, ry + rh);
-            ctx.stroke();
-          }
-        }
-        ctx.restore();
-      }
+      // 1. Dynamic 4-Corner Tracked Table Quad + Glowing Emerald Center Net + Perspective Grid (v4.0!)
+      tableState = drawDynamicTableQuadOverlay(ctx, t, w, h, orient);
 
       // 1B. Multi-Player RTMO-s Skeleton + Hand + Racket Blade + Swing Arc Layer
       drawPoseAndRacketOverlay(ctx, t, w, h);
@@ -2099,31 +2573,33 @@
         ctx.restore();
       }
 
-      // 3. Ball Trajectory, Real 25fps Table Bounce Rings (with Spin Tag), and Impact Starbursts
-      const recent = state.ballTracks.filter((b) => b.t <= t && b.t >= t - 1.15);
+      // 3. ZERO-SPAGHETTI Focused Physics-Continuous Ball Trail (strict jump-gate <= 0.16 & dt <= 0.16s!)
+      const recent = state.ballTracks.filter((b) => b.t <= t && b.t >= t - 0.45);
       if (state.settings.showTrajectory && recent.length > 1) {
         ctx.save();
         for (let i = 1; i < recent.length; i++) {
           const p0 = recent[i - 1], p1 = recent[i];
-          if (p1.t - p0.t > 0.35) continue;
-          const alpha = Math.max(0.15, 1 - (t - p1.t) / 1.15);
+          const dtStep = p1.t - p0.t;
+          const distStep = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          if (dtStep <= 0 || dtStep > 0.16 || distStep > 0.16) continue;
+          const alpha = Math.max(0.18, 1 - (t - p1.t) / 0.45);
           ctx.beginPath();
           ctx.moveTo(p0.x * w, p0.y * h);
           ctx.lineTo(p1.x * w, p1.y * h);
           ctx.strokeStyle = `rgba(34,211,238,${alpha * 0.95})`;
-          ctx.lineWidth = 2.0 + alpha * 2.2;
+          ctx.lineWidth = 2.0 + alpha * 2.4;
           ctx.lineCap = 'round';
           ctx.stroke();
         }
         ctx.restore();
       }
 
-      const recentBounces = (state.bounceEvents || []).filter((b) => b.t <= t && b.t >= t - 1.5);
+      const recentBounces = (state.bounceEvents || []).filter((b) => b.t <= t && b.t >= t - 1.35);
       if (state.settings.showTrajectory && recentBounces.length) {
         ctx.save();
         recentBounces.forEach((b) => {
           const age = Math.max(0, t - b.t);
-          const alpha = Math.max(0.15, 1 - age / 1.5);
+          const alpha = Math.max(0.15, 1 - age / 1.35);
           const bx = b.x * w, by = b.y * h;
           const ringColor = b.isShort ? `rgba(34,211,238,${alpha})` : `rgba(251,191,36,${alpha})`;
           ctx.beginPath();
@@ -2135,7 +2611,7 @@
           ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
           ctx.fillStyle = ringColor;
           ctx.fill();
-          if (state.settings.showLabels && age < 0.95) {
+          if (state.settings.showLabels && age < 0.90) {
             const spinShort = b.spinType === 'heavy_topspin' ? '·強上旋' : b.spinType === 'backspin_push' ? '·下旋' : '';
             const bTag = `${b.isShort ? '短' : '長'}·${b.zone}${spinShort}`;
             ctx.font = '700 10px Inter, Noto Sans TC, sans-serif';
@@ -2147,12 +2623,12 @@
       }
 
       // Impact Starbursts (Racket-Ball Contact Timing!)
-      const recentImpacts = (state.impactEvents || []).filter((imp) => imp.t <= t && imp.t >= t - 0.75);
+      const recentImpacts = (state.impactEvents || []).filter((imp) => imp.t <= t && imp.t >= t - 0.65);
       if ((state.settings.showTrajectory || state.settings.showRacket) && recentImpacts.length) {
         ctx.save();
         recentImpacts.forEach((imp) => {
           const age = Math.max(0, t - imp.t);
-          const alpha = Math.max(0.15, 1 - age / 0.75);
+          const alpha = Math.max(0.15, 1 - age / 0.65);
           const ix = imp.x * w, iy = imp.y * h;
           const col = imp.timing === 'rising' ? `rgba(52,211,153,${alpha})` : imp.timing === 'falling' ? `rgba(244,63,94,${alpha})` : `rgba(56,189,248,${alpha})`;
           ctx.strokeStyle = col;
@@ -2165,7 +2641,7 @@
             ctx.lineTo(ix + Math.cos(ang) * rOut, iy + Math.sin(ang) * rOut);
             ctx.stroke();
           }
-          if (state.settings.showLabels && age < 0.55 && imp.timingLabel) {
+          if (state.settings.showLabels && age < 0.50 && imp.timingLabel) {
             ctx.font = '700 9.5px Inter, Noto Sans TC, sans-serif';
             ctx.fillStyle = imp.timing === 'rising' ? '#6ee7b7' : imp.timing === 'falling' ? '#fda4af' : '#7dd3fc';
             ctx.fillText(`✦ ${imp.timingLabel}`, ix + 10, iy - 6);
@@ -2175,10 +2651,9 @@
       }
 
       const curPt = recent[recent.length - 1];
-      if (state.settings.showTrajectory && curPt && Math.abs(t - curPt.t) < 0.35) {
+      if (state.settings.showTrajectory && curPt && Math.abs(t - curPt.t) < 0.22) {
         const cx = curPt.x * w, cy = curPt.y * h;
         ctx.save();
-        // High-contrast outer ring + glowing white core so ball pops over bright & dark surfaces alike
         ctx.beginPath();
         ctx.arc(cx, cy, 8.5, 0, Math.PI * 2);
         ctx.strokeStyle = '#22d3ee';
@@ -2196,7 +2671,8 @@
         ctx.restore();
 
         if (state.settings.showLabels) {
-          const tag = `${curPt.zone} · ${Math.round(curPt.speed || 0)} km/h`;
+          const curSpd = Math.round(curPt.speed ?? curPt.speedKmh ?? 0);
+          const tag = curSpd >= 3 ? `${curPt.zone} · ${curSpd} km/h` : `${curPt.zone || '球體鎖定'}`;
           ctx.save();
           ctx.font = '600 11px Inter, sans-serif';
           const tw = ctx.measureText(tag).width + 12;
@@ -2216,7 +2692,7 @@
       ctx.restore();
     }
 
-    // 4. Replay On-Stage Warning Banner (clear visual cue when scrubbing into a replay!)
+    // 4. Replay On-Stage Warning Banner
     const activeReplay = state.replays.find((rp) => t >= rp.start && t <= rp.end);
     if (activeReplay && state.mode !== 'youtube' && state.videoSourceMode !== 'clean' && state.videoSourceMode !== 'fixed_table') {
       ctx.save();
@@ -2226,11 +2702,11 @@
       ctx.fill();
       ctx.fillStyle = '#ffffff';
       ctx.font = '700 11px Inter, Noto Sans TC, sans-serif';
-      ctx.fillText(`AI 重播偵測 (${Math.round(activeReplay.replay_probability * 100)}%) · 不計入統計`, stageW - 210, stageH - 21);
+      ctx.fillText(`AI 重播偵測 (${Math.round((activeReplay.replay_probability || 0.9) * 100)}%) · 不計入統計`, stageW - 210, stageH - 21);
       ctx.restore();
     }
 
-    // 5. Update Telemetry HUD
+    // 5. Update Top-Left Overlay HUD & Right-Side Live Match Telemetry Panel!
     const activeRally = state.rallies.find((r) => t >= r.start && t <= r.end);
     const recentPt = state.ballTracks.findLast ? state.ballTracks.findLast((b) => b.t <= t && t - b.t < 0.35) : null;
     if (activeRally) {
@@ -2259,6 +2735,7 @@
     }
 
     updateSyncedScoreboardAndVerdict(t);
+    updateLiveTelemetryPanel(t, activeRally, recentPt, tableState);
   }
 
   function renderCurrentFrame() {
@@ -3584,14 +4061,14 @@
       ? `${shortPlayerName(state.players.A)}：${bioA?.dominantHandLabel || '自動'}${bioA?.dominantHandConfidence ? ` (${Math.round(bioA.dominantHandConfidence * 100)}%)` : ''}${bioA?.jerseyColorLabel ? `・${bioA.jerseyColorLabel}` : ''}｜${shortPlayerName(state.players.B)}：${bioB?.dominantHandLabel || '自動'}${bioB?.dominantHandConfidence ? ` (${Math.round(bioB.dominantHandConfidence * 100)}%)` : ''}${bioB?.jerseyColorLabel ? `・${bioB.jerseyColorLabel}` : ''}${idt ? `｜ITTF 換邊偵測 ${idt.swapCount || 0} 次` : ''}`
       : '由 RTMO-s 骨架與球拍自動識別（尚未執行骨架追蹤）';
     const provLabel = (state.dataProvenance === 'hd_25fps_pose_racket_measured' || state.dataProvenance === 'hd_25fps_ball_tracking')
-      ? `SpinLab Pro 3.2 完整實測（25fps 著台 ${bs.total} 次：${bs.short} 短 / ${bs.long} 長${pose.enabled ? `；RTMO-s 骨架覆蓋 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%` : ''}）`
+      ? `SpinLab Pro 4.0 完整實測（25fps 動態球桌著台 ${bs.total} 次：${bs.short} 短 / ${bs.long} 長${pose.enabled ? `；RTMO-s 骨架覆蓋 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%` : ''}）`
       : state.dataProvenance === 'prescan_camera_only'
         ? 'YouTube 時間軸模式（已辨識實戰與重播時間點；球速/短長球/骨架需下載 HD MP4）'
         : 'HD 視覺實測分析';
     const strokesSummary = m.avgStrokes != null ? `平均 ${m.avgStrokes.toFixed(1)} 板/回合` : '板數未實測';
     const speedSummary = m.peakSpeed != null ? `最高球速 ${m.peakSpeed} km/h` : '球速未實測';
     const lines = [
-      `# SpinLab Pro 3.2 — AI 桌球骨架、自動慣用手、ITTF 換邊追蹤與戰略檢討報告`,
+      `# SpinLab Pro 4.0 — 動態四點球桌・9 技動作・ITTF 換邊追蹤與戰略檢討報告`,
       `- **賽事影片**：${state.videoName}${state.youtubeUrl ? ` (${state.youtubeUrl})` : ''}`,
       `- **數據來源透明度**：${provLabel}`,
       `- **對陣選手 (OCR / 賽事識別)**：${state.players.A} vs ${state.players.B}`,
@@ -3775,13 +4252,13 @@
       `"${(r.note || '').replace(/"/g, '""')}"`
     ]);
     const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    downloadFile('spinlab_pro_v31_analysis.csv', csv, 'text/csv;charset=utf-8;');
-    showToast('已下載 SpinLab Pro 3.1 CSV 數據表（含短/長球、物理旋轉與數據來源）', 'success');
+    downloadFile('spinlab_pro_v40_analysis.csv', csv, 'text/csv;charset=utf-8;');
+    showToast('已下載 SpinLab Pro 4.0 CSV 數據表（含短/長球、物理旋轉與數據來源）', 'success');
   }
 
   function exportMarkdown() {
-    downloadFile('spinlab_pro_v31_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
-    showToast('已下載 SpinLab Pro 3.1 Markdown 賽後檢討與戰略報告', 'success');
+    downloadFile('spinlab_pro_v40_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
+    showToast('已下載 SpinLab Pro 4.0 Markdown 賽後檢討與戰略報告', 'success');
   }
 
   function switchTab(tabName) {
@@ -4012,33 +4489,105 @@
       showToast(`已在 ${formatTime(t)} 新增回合 #${nextId}（已自動保存）`, 'success');
     });
 
-    // Dual ROI Calibration (Table & Scoreboard)
-    const startCalib = (target) => {
-      if (state.mode === 'empty') {
-        showToast('請先載入比賽影片後再框選校正區域', 'warn');
-        return;
-      }
-      state.editTarget = target;
-      el.roiEditText.textContent = target === 'scoreboard'
-        ? '在畫面上拖曳框選「轉播計分板區域」，完成後點「強制重跑」套用'
-        : '在畫面上拖曳框選「球桌範圍」，完成後點「完成」';
-      el.roiEditBanner.classList.remove('hidden');
-      el.overlayCanvas.classList.remove('pointer-events-none');
-      el.overlayCanvas.classList.add('cursor-crosshair');
-      renderCurrentFrame();
-    };
-    el.btnCalibrateRoi.addEventListener('click', () => startCalib('table'));
-    el.btnCalibrateSb.addEventListener('click', () => startCalib('scoreboard'));
-    el.btnRoiDone.addEventListener('click', () => {
-      const doneTarget = state.editTarget;
+    // Interactive 4-Corner Table Quad Teaching Editor & Scoreboard Box Calibration (SpinLab Pro 4.0!)
+    const finishCalibUi = () => {
       state.editTarget = null;
+      state.editingQuad = null;
+      state.dragCornerIdx = -1;
+      state.roiDragStart = null;
       el.roiEditBanner.classList.add('hidden');
       el.overlayCanvas.classList.add('pointer-events-none');
-      el.overlayCanvas.classList.remove('cursor-crosshair');
+      el.overlayCanvas.classList.remove('cursor-crosshair', 'cursor-grab');
       renderCurrentFrame();
+    };
+
+    const startCalib = (target) => {
+      if (state.mode === 'empty') {
+        showToast('請先載入比賽影片後再校正球桌四點或計分板框', 'warn');
+        return;
+      }
+      stopPlayback();
+      state.editTarget = target;
+      state.dragCornerIdx = -1;
+      if (target === 'table') {
+        const curTs = getTableStateAt(state.currentTime);
+        state.editingQuad = curTs.quad.map((p) => [p[0], p[1]]);
+        el.roiEditText.textContent = '拖曳 ①左上 ②右上 ③右下 ④左下 四個紫色角點對準球桌四邊角，點「✅ 套用並教 AI 記住」';
+      } else {
+        el.roiEditText.textContent = '在畫面上拖曳框選「轉播計分板區域」，完成後點「套用」';
+      }
+      el.roiEditBanner.classList.remove('hidden');
+      el.overlayCanvas.classList.remove('pointer-events-none');
+      el.overlayCanvas.classList.add(target === 'table' ? 'cursor-grab' : 'cursor-crosshair');
+      renderCurrentFrame();
+    };
+
+    el.btnCalibrateRoi.addEventListener('click', () => startCalib('table'));
+    el.btnCalibrateSb.addEventListener('click', () => startCalib('scoreboard'));
+    if (el.btnRoiCancel) {
+      el.btnRoiCancel.addEventListener('click', () => {
+        finishCalibUi();
+        showToast('已取消編輯', 'info');
+      });
+    }
+    el.btnRoiDone.addEventListener('click', async () => {
+      const doneTarget = state.editTarget;
+      const savedQuad = state.editingQuad ? state.editingQuad.map((p) => [+p[0].toFixed(4), +p[1].toFixed(4)]) : null;
+      if (doneTarget === 'table' && savedQuad && savedQuad.length === 4) {
+        state.tableQuad = savedQuad;
+        state.tableNetLine = defaultNetFromQuad(savedQuad, getResolvedOrientation());
+        state.roi = quadToRoi(savedQuad);
+        state.userCalibratedTable = true;
+        finishCalibUi();
+        if (state.projectId) {
+          await sendTeachAction({
+            action: 'set_table_quad',
+            quad: savedQuad,
+            t: +state.currentTime.toFixed(2),
+            remember: true
+          });
+        } else {
+          showToast('📐 已更新球桌四點位置（重新分析時將套用此四點與色譜）', 'success');
+        }
+        return;
+      }
+      finishCalibUi();
       scheduleAutoSaveProject();
-      showToast(doneTarget === 'scoreboard' ? '計分板 OCR 框已更新，點擊「強制重跑」套用' : '球桌校正區域已更新，點擊「強制重跑」套用', 'success');
+      showToast('計分板 OCR 框已更新，點擊「強制重跑」套用', 'success');
     });
+
+    // Interactive '🎓 教 AI 修正' Quick-Teach Controls
+    if (el.btnTeachTableQuad) {
+      el.btnTeachTableQuad.addEventListener('click', () => startCalib('table'));
+    }
+    if (el.btnTeachFlipA) {
+      el.btnTeachFlipA.addEventListener('click', async () => {
+        const curH = state.poseTracking?.playerBiomechanics?.A?.dominantHand || 'right';
+        const nextH = curH === 'left' ? 'right' : 'left';
+        await sendTeachAction({ action: 'set_handedness', player: 'A', hand: nextH, remember: true });
+      });
+    }
+    if (el.btnTeachFlipB) {
+      el.btnTeachFlipB.addEventListener('click', async () => {
+        const curH = state.poseTracking?.playerBiomechanics?.B?.dominantHand || 'right';
+        const nextH = curH === 'left' ? 'right' : 'left';
+        await sendTeachAction({ action: 'set_handedness', player: 'B', hand: nextH, remember: true });
+      });
+    }
+    if (el.btnTeachSwapSides) {
+      el.btnTeachSwapSides.addEventListener('click', async () => {
+        const rCur = state.rallies.find((r) => state.currentTime >= r.start - 1.5 && state.currentTime <= r.end + 1.5) || state.rallies[0];
+        if (!rCur) { showToast('目前沒有可修正換邊的回合', 'warn'); return; }
+        await sendTeachAction({ action: 'swap_sides', scope: 'game', rallyId: rCur.id, gameNum: rCur.gameNum || 1 });
+      });
+    }
+    if (el.btnTeachNonTable) {
+      el.btnTeachNonTable.addEventListener('click', async () => {
+        const rCur = state.rallies.find((r) => state.currentTime >= r.start - 1.0 && state.currentTime <= r.end + 1.0);
+        if (!rCur) { showToast('請先將影片停在要排除的誤判回合上', 'warn'); return; }
+        await sendTeachAction({ action: 'mark_non_table', rallyId: rCur.id });
+      });
+    }
 
     const clientToVideoNorm = (e) => {
       const rect = el.overlayCanvas.getBoundingClientRect();
@@ -4052,11 +4601,30 @@
     };
     el.overlayCanvas.addEventListener('pointerdown', (e) => {
       if (!state.editTarget) return;
-      state.roiDragStart = clientToVideoNorm(e);
+      const pt = clientToVideoNorm(e);
+      if (state.editTarget === 'table' && state.editingQuad && state.editingQuad.length === 4) {
+        // Grab nearest of the 4 corners!
+        let bestIdx = 0, bestD = 99;
+        state.editingQuad.forEach((c, idx) => {
+          const d = Math.hypot(c[0] - pt.x, c[1] - pt.y);
+          if (d < bestD) { bestD = d; bestIdx = idx; }
+        });
+        state.dragCornerIdx = bestIdx;
+        state.editingQuad[bestIdx] = [pt.x, pt.y];
+        renderCurrentFrame();
+        return;
+      }
+      state.roiDragStart = pt;
     });
     el.overlayCanvas.addEventListener('pointermove', (e) => {
-      if (!state.editTarget || !state.roiDragStart) return;
+      if (!state.editTarget) return;
       const pt = clientToVideoNorm(e);
+      if (state.editTarget === 'table' && state.dragCornerIdx >= 0 && state.editingQuad) {
+        state.editingQuad[state.dragCornerIdx] = [pt.x, pt.y];
+        renderCurrentFrame();
+        return;
+      }
+      if (!state.roiDragStart) return;
       const box = {
         x: Math.min(state.roiDragStart.x, pt.x),
         y: Math.min(state.roiDragStart.y, pt.y),
@@ -4066,13 +4634,16 @@
       if (state.editTarget === 'scoreboard') {
         state.scoreboardRoi = box;
         state.userCalibratedScoreboard = true;
-      } else {
-        state.roi = box;
-        state.userCalibratedTable = true;
       }
       renderCurrentFrame();
     });
-    window.addEventListener('pointerup', () => { state.roiDragStart = null; });
+    window.addEventListener('pointerup', () => {
+      state.roiDragStart = null;
+      if (state.dragCornerIdx >= 0) {
+        state.dragCornerIdx = -1;
+        renderCurrentFrame();
+      }
+    });
 
     // Settings Controls
     if (el.selectTableOrientation) {
@@ -4225,13 +4796,16 @@
       else if (e.code === 'ArrowRight') { e.preventDefault(); stopPlayback(); jumpToTime(state.currentTime + 1 / 24); }
       else if (e.key === '[') { e.preventDefault(); jumpPrevRally(); }
       else if (e.key === ']') { e.preventDefault(); jumpNextRally(); }
-      else if (e.code === 'Escape') closeWttModal();
+      else if (e.code === 'Escape') {
+        if (state.editTarget) finishCalibUi();
+        closeWttModal();
+      }
     });
     window.addEventListener('resize', () => { syncStageCanvasSizes(); renderCurrentFrame(); });
   }
 
   // ==========================================
-  // 16. INIT (Clean Real-Analysis Launch — Zero Virtual Demos!)
+  // 16. INIT (Clean Real-Analysis Launch — SpinLab Pro 4.0)
   // ==========================================
   window.addEventListener('DOMContentLoaded', async () => {
     if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -4243,6 +4817,7 @@
     switchStageVisibility('empty');
     updateOverlayTrackStatusPill();
     renderAllAnalytics();
+    try { await loadHealthAndTeachingMemory(); } catch (_) {}
     try { await loadWttCatalog(); } catch (_) {}
     try { await loadSavedProjects(); } catch (_) {}
   });

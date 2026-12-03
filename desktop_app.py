@@ -225,7 +225,7 @@ def run_self_test(gui_test: bool = False) -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 3.1.1 Frozen Self-Test ===")
+        log("=== SpinLab Pro 3.2.0 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -237,12 +237,18 @@ def run_self_test(gui_test: bool = False) -> int:
         if sys.platform == "win32" and is_frozen():
             assert qjs_path, "Bundled QuickJS (qjs.exe) not found in frozen PATH!"
 
-        # 2. Verify OpenCV + RapidOCR bundled ONNX models + bundled offline vendor JS
+        # 2. Verify OpenCV + RapidOCR bundled ONNX models + bundled offline vendor JS + v3.2 Player Identity
         import cv2
         import numpy as np
         from analyzer import map_point_to_zone
         from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
         from main import AnalyzeVideoRequest, UI_READY_EVENT, UI_READY_INFO, YouTubeDownloadAnalyzeRequest
+        from player_identity import (
+            compute_ittf_rule_swap,
+            extract_player_appearance,
+            infer_dominant_hand_from_evidence,
+            resolve_match_player_identities,
+        )
         from pose_racket_tracker import get_hand_detector, get_model_status, get_pose_detector
         from scoreboard_ocr import get_ocr_engine
         from video_cutter import (
@@ -258,14 +264,63 @@ def run_self_test(gui_test: bool = False) -> int:
         assert AnalyzeVideoRequest(videoId="sample").maxDuration == 0.0
         log("Unlimited full-match maxDuration=0.0 API defaults verified.")
 
-        # Verify horizontal WTT & vertical club Short/Long mapping
+        # Verify horizontal WTT & vertical club Short/Long + Left/Right handedness zone mapping
         wtt_roi = {"x": 0.34, "y": 0.41, "w": 0.32, "h": 0.22}
         assert "短" in map_point_to_zone(0.54, 0.52, wtt_roi, "horizontal_wtt")
         assert "長" in map_point_to_zone(0.62, 0.52, wtt_roi, "horizontal_wtt")
+        # Left player (rx<0.50) at far sideline (ry<0.34): righty=反手, lefty=正手!
+        assert "反手" in map_point_to_zone(0.38, 0.43, wtt_roi, "horizontal_wtt", slot0_dom_hand="right")
+        assert "正手" in map_point_to_zone(0.38, 0.43, wtt_roi, "horizontal_wtt", slot0_dom_hand="left")
         club_roi = {"x": 0.20, "y": 0.20, "w": 0.60, "h": 0.60}
         assert "短" in map_point_to_zone(0.50, 0.44, club_roi, "vertical_club")
         assert "長" in map_point_to_zone(0.50, 0.26, club_roi, "vertical_club")
-        log("Short/Long orientation mapping verified (horizontal_wtt & vertical_club).")
+        log("Short/Long + Left/Right handedness zone mapping verified.")
+
+        # 2B. Verify ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Point Swap), Jersey Re-ID & Auto Handedness
+        assert compute_ittf_rule_swap(0, 0, 3, 2, best_of=5)["swapped"] is False  # G1
+        assert compute_ittf_rule_swap(1, 0, 2, 1, best_of=5)["swapped"] is True   # G2 swap
+        assert compute_ittf_rule_swap(1, 1, 8, 7, best_of=5)["swapped"] is False  # G3 swap back
+        assert compute_ittf_rule_swap(2, 2, 4, 4, best_of=5)["swapped"] is False  # G5 deciding before 5 pts
+        d5_bo5 = compute_ittf_rule_swap(2, 2, 5, 4, best_of=5)
+        assert d5_bo5["swapped"] is True and d5_bo5["isDeciding5Swap"] is True    # G5 deciding at 5 pts!
+        d5_bo7 = compute_ittf_rule_swap(3, 3, 5, 3, best_of=7)
+        assert d5_bo7["swapped"] is True and d5_bo7["isDeciding5Swap"] is True    # G7 deciding at 5 pts!
+
+        # Verify Skeleton-Guided Jersey Re-ID + Multi-Game Identity Resolution (Blue A vs Red B swapping sides!)
+        blue_frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        blue_frame[40:140, 50:110] = (200, 45, 20)   # Blue jersey (BGR)
+        blue_frame[40:140, 210:270] = (25, 35, 215)  # Red jersey (BGR)
+        k_l = np.zeros((17, 2), dtype=np.float32)
+        k_l[5], k_l[6], k_l[11], k_l[12] = [60, 55], [100, 55], [60, 125], [100, 125]
+        k_r = np.zeros((17, 2), dtype=np.float32)
+        k_r[5], k_r[6], k_r[11], k_r[12] = [220, 55], [260, 55], [220, 125], [260, 125]
+        sc_ok = np.ones(17, dtype=np.float32)
+        app_blue = extract_player_appearance(blue_frame, k_l, sc_ok, np.array([50, 30, 110, 190], dtype=np.float32))
+        app_red = extract_player_appearance(blue_frame, k_r, sc_ok, np.array([210, 30, 270, 190], dtype=np.float32))
+        assert app_blue is not None and app_red is not None
+        assert "藍" in app_blue["colorLabel"] and "紅" in app_red["colorLabel"]
+
+        id_test_rallies = [
+            {"id": 1, "start": 10.0, "end": 14.0, "gameNum": 1, "gamesScore": "0-0", "scoreBefore": "2-1", "server": "A"},
+            {"id": 2, "start": 400.0, "end": 405.0, "gameNum": 2, "gamesScore": "1-0", "scoreBefore": "1-0", "server": "B"},
+            {"id": 3, "start": 1800.0, "end": 1806.0, "gameNum": 5, "gamesScore": "2-2", "scoreBefore": "4-4", "server": "A"},
+            {"id": 4, "start": 1850.0, "end": 1856.0, "gameNum": 5, "gamesScore": "2-2", "scoreBefore": "5-4", "server": "B"},
+        ]
+        id_slot_stats = {
+            1: {"slot0_embs": [app_blue["emb"]], "slot1_embs": [app_red["emb"]], "slot0_bgrs": [app_blue["bgr"]], "slot1_bgrs": [app_red["bgr"]], "slot0_early_motion": 35.0, "slot1_early_motion": 8.0},
+            2: {"slot0_embs": [app_red["emb"]], "slot1_embs": [app_blue["emb"]], "slot0_bgrs": [app_red["bgr"]], "slot1_bgrs": [app_blue["bgr"]], "slot0_early_motion": 30.0, "slot1_early_motion": 6.0},
+            3: {"slot0_embs": [app_blue["emb"]], "slot1_embs": [app_red["emb"]], "slot0_bgrs": [app_blue["bgr"]], "slot1_bgrs": [app_red["bgr"]], "slot0_early_motion": 28.0, "slot1_early_motion": 7.0},
+            4: {"slot0_embs": [app_red["emb"]], "slot1_embs": [app_blue["emb"]], "slot0_bgrs": [app_red["bgr"]], "slot1_bgrs": [app_blue["bgr"]], "slot0_early_motion": 32.0, "slot1_early_motion": 9.0},
+        }
+        id_res = resolve_match_player_identities(id_test_rallies, id_slot_stats, orientation="horizontal_wtt")
+        assert id_res["slotToPlayer"][1] == {"slot0": "A", "slot1": "B"}
+        assert id_res["slotToPlayer"][2] == {"slot0": "B", "slot1": "A"}  # G2 swapped!
+        assert id_res["slotToPlayer"][3] == {"slot0": "A", "slot1": "B"}  # G5 4-4!
+        assert id_res["slotToPlayer"][4] == {"slot0": "B", "slot1": "A"}  # G5 5-4 deciding swap!
+        assert id_res["swapCount"] == 3 and any(ev["swapType"] == "deciding_5_points" for ev in id_res["sideSwapEvents"])
+        hd_left = infer_dominant_hand_from_evidence({"blade_left": 12.0, "blade_right": 1.0, "impact_left": 6.0, "impact_right": 0.0, "fast_swing_left": 90.0, "fast_swing_right": 12.0})
+        assert hd_left["dominantHand"] == "left" and hd_left["confidence"] >= 0.85
+        log("ITTF Side-Swap (end-of-game & deciding 5-pt), Jersey Re-ID & Auto Handedness verified!")
 
         # 3. Verify bundled offline RTMO-s Pose + RTMDet-Nano-Hand ONNX models
         model_status = get_model_status()
@@ -379,15 +434,17 @@ def run_self_test(gui_test: bool = False) -> int:
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "3.1.1"
+        assert health.get("version") == "3.2.0"
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 3.1.1" in html, "Frontend HTML missing expected v3.1.1 title!"
+            assert "SpinLab Pro 3.2" in html, "Frontend HTML missing expected v3.2 title!"
             assert "select-max-duration" in html, "Frontend HTML missing full-match duration selector!"
+            assert "auto-identity-panel" in html, "Frontend HTML missing AI auto-identity/handedness panel!"
+            assert "select-style" not in html, "Manual handedness selector #select-style must be removed in v3.2!"
             assert "/static/vendor/tailwindcss.min.js" in html, "Local offline Tailwind bundle missing!"
             assert "btn-load-wtt-demo" not in html, "Virtual demo button must be removed in v3.1+!"
         for vfile in ("tailwindcss.min.js", "chart.umd.min.js", "lucide.min.js"):
@@ -474,7 +531,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 UI_READY_INFO.clear()
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 test_win = webview.create_window(
-                    title="SpinLab Pro 3.1.1 GUI Render Smoke Test",
+                    title="SpinLab Pro 3.2 GUI Render Smoke Test",
                     url=f"http://127.0.0.1:{port}/",
                     width=1280,
                     height=800,
@@ -499,7 +556,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 3.1.1 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 3.2.0 SELF-TESTS PASSED! ===")
         if sys.platform == "win32" and gui_test:
             # Flush streams and exit cleanly before pythonnet/WinForms CLR finalizer teardown race (0xE0434352)
             try:
@@ -517,7 +574,7 @@ def run_self_test(gui_test: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 3.1.1 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 3.2 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
     parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
@@ -528,7 +585,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test(gui_test=args.gui_test)
 
-    _log_startup("=== SpinLab Pro 3.1.1 Desktop Startup ===")
+    _log_startup("=== SpinLab Pro 3.2.0 Desktop Startup ===")
     if args.disable_gpu:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
@@ -567,7 +624,7 @@ def main() -> int:
             used_webview = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 3.1.1 — 整場無上限完整實測・純球桌對決快看・骨架球軌與分析記憶庫",
+                title="SpinLab Pro 3.2 — 整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與純球桌快看",
                 url=url,
                 width=1480,
                 height=940,

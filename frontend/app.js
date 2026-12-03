@@ -12,7 +12,7 @@
     rally:      { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' },
     unmeasured: { label: '主機位段 (未測板數)', color: '#94a3b8', bg: 'rgba(148,163,184,0.20)' }
   };
-  const BASE_DOC_TITLE = 'SpinLab Pro 3.1.1 — 整場無上限完整實測・純球桌對決快看・骨架球軌與分析記憶庫';
+  const BASE_DOC_TITLE = 'SpinLab Pro 3.2 — 整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與純球桌快看';
 
   const state = {
     mode: 'empty', // 'empty' | 'video' | 'youtube' | 'imported-novideo'
@@ -57,7 +57,6 @@
 
     settings: {
       tableOrientation: 'auto',
-      style: 'lhs-inverted',
       maxDuration: 0, // 0 = unlimited full match (30-90+ minutes!)
       ballColor: 'auto',
       sensitivity: 65,
@@ -243,7 +242,7 @@
     btnCalibrateRoi: $('btn-calibrate-roi'),
     btnCalibrateSb: $('btn-calibrate-sb'),
     selectTableOrientation: $('select-table-orientation'),
-    selectStyle: $('select-style'),
+    autoIdentityPanel: $('auto-identity-panel'),
     selectMaxDuration: $('select-max-duration'),
     selectBallColor: $('select-ball-color'),
     inputSensitivity: $('input-sensitivity'),
@@ -270,6 +269,7 @@
     coachStrategyGrid: $('coach-strategy-grid'),
     coachDrillsList: $('coach-drills-list'),
     biomechStatusBar: $('biomech-status-bar'),
+    biomechIdentityBar: $('biomech-identity-bar'),
     biomechPlayersGrid: $('biomech-players-grid'),
     biomechPhysicsGrid: $('biomech-physics-grid'),
 
@@ -396,7 +396,7 @@
       stopTitleFlash();
       let tick = 0;
       state.titleFlashTimer = setInterval(() => {
-        document.title = tick % 2 === 0 ? `✅ 分析完成 (${ralliesN}回合) — SpinLab Pro 3.1.1` : BASE_DOC_TITLE;
+        document.title = tick % 2 === 0 ? `✅ 分析完成 (${ralliesN}回合) — SpinLab Pro 3.2` : BASE_DOC_TITLE;
         tick++;
         if (tick >= 24) stopTitleFlash();
       }, 900);
@@ -404,7 +404,7 @@
       // Native desktop / browser notification
       try {
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          const n = new Notification('SpinLab Pro 3.1.1 — 整場完整分析完成！', {
+          const n = new Notification('SpinLab Pro 3.2 — 整場完整分析完成！', {
             body: `${titleStr}：辨識 ${ralliesN} 回合、排除 ${replaysN} 重播、骨架 ${poseN} 格、球軌 ${ballN} 點。點擊立即回看純球桌對決！`
           });
           n.onclick = () => {
@@ -1881,14 +1881,15 @@
           ctx.stroke();
         });
 
-        // Live Knee / Elbow Biomechanics Mini Pill above head
+        // Live Knee / Elbow Biomechanics + Auto Handedness + Swap Mini Pill above head
         if (state.settings.showLabels && pRef.bbox) {
           const bx = pRef.bbox[0] * w;
           const by = Math.max(18, pRef.bbox[1] * h - 6);
           const handZh = pRef.domHand === 'left' ? '左手' : '右手';
+          const swapTag = (f1.sidesSwapped || f0.sidesSwapped) ? '🔄換邊 ' : '';
           const kneeStr = pRef.kneeDeg != null ? `膝${Math.round(pRef.kneeDeg)}°` : '';
           const elbowStr = pRef.elbowDeg != null ? `肘${Math.round(pRef.elbowDeg)}°` : '';
-          const pillTxt = `${col.name} (${handZh}) ${kneeStr} ${elbowStr}`.trim();
+          const pillTxt = `${swapTag}${col.name} (${handZh}) ${kneeStr} ${elbowStr}`.trim();
           ctx.font = '600 10px Inter, Noto Sans TC, sans-serif';
           const tw = ctx.measureText(pillTxt).width + 10;
           const px = Math.min(w - tw - 4, Math.max(4, bx));
@@ -2704,21 +2705,85 @@
     lucide.createIcons();
   }
 
+  function updateAutoIdentityPanel() {
+    if (!el.autoIdentityPanel) return;
+    const pose = state.poseTracking || {};
+    const bioA = pose.playerBiomechanics?.A;
+    const bioB = pose.playerBiomechanics?.B;
+    const idt = pose.identityTracking || null;
+    if (!pose.enabled || (!bioA && !bioB)) {
+      el.autoIdentityPanel.innerHTML = '<span class="text-slate-400">待分析 · 免手動選左右手（自動套用每局／決勝局 5 分換邊與球衣 Re-ID）</span>';
+      return;
+    }
+    const fmtChip = (name, bio, fallbackCol) => {
+      if (!bio) return '';
+      const hex = bio.jerseyColorHex || fallbackCol;
+      const conf = bio.dominantHandConfidence != null ? ` ${Math.round(bio.dominantHandConfidence * 100)}%` : '';
+      return `<span class="inline-flex items-center gap-1 mr-2"><span class="w-2 h-2 rounded-full border border-white/40 inline-block shrink-0" style="background:${escapeHtml(hex)}"></span><b class="text-white">${escapeHtml(shortPlayerName(name))}</b>：${escapeHtml(bio.dominantHandLabel || '自動')}<span class="text-slate-400 font-mono text-[10px]">${conf}</span></span>`;
+    };
+    const swapCnt = idt?.swapCount || 0;
+    const swapBadge = swapCnt > 0
+      ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[10px]">🔄 換邊 ${swapCnt} 次</span>`
+      : `<span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 text-[10px]">🧭 ITTF+球衣鎖定</span>`;
+    el.autoIdentityPanel.innerHTML = `<div class="flex flex-wrap items-center gap-y-0.5">${fmtChip(state.players.A, bioA, '#22d3ee')}${fmtChip(state.players.B, bioB, '#fb923c')}${swapBadge}</div>`;
+  }
+
   function renderBiomechanicsTab() {
+    updateAutoIdentityPanel();
     if (!el.biomechPlayersGrid) return;
     const pose = state.poseTracking || {};
     const tac = state.tacticalAnalytics || {};
     const bioA = pose.playerBiomechanics?.A;
     const bioB = pose.playerBiomechanics?.B;
+    const idt = pose.identityTracking || null;
 
     if (!pose.enabled || (!bioA && !bioB)) {
-      el.biomechStatusBar.innerHTML = `<span class="text-amber-300">尚未啟用或未偵測到 RTMO-s 雙人骨架（${escapeHtml(pose.reason || '請執行 HD 下載＋切割＋骨架實測或上傳影片')}）</span>`;
-      el.biomechPlayersGrid.innerHTML = '<div class="col-span-full p-6 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400 text-center">請上傳比賽影片或執行「HD 下載＋切割＋骨架實測」以啟動 RTMO-s 17 關節點骨架、RTMDet-Nano-Hand 手部與球拍追蹤。</div>';
+      el.biomechStatusBar.innerHTML = `<span class="text-amber-300">尚未啟用或未偵測到 RTMO-s 雙人骨架（${escapeHtml(pose.reason || '請執行一鍵完整實測或上傳影片')}）</span>`;
+      if (el.biomechIdentityBar) el.biomechIdentityBar.classList.add('hidden');
+      el.biomechPlayersGrid.innerHTML = '<div class="col-span-full p-6 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400 text-center">請上傳比賽影片或貼上 YouTube 網址執行一鍵完整分析，自動啟動 RTMO-s 17 關節點骨架、自動左右手辨識、球衣 Re-ID 與 ITTF 換邊追蹤。</div>';
     } else {
       el.biomechStatusBar.innerHTML = `
-        <span class="font-semibold text-cyan-200">${escapeHtml(pose.engine || 'RTMO-s + Hand + Racket')} · 採樣 ${pose.sampleFps || '--'} fps（共 ${pose.analyzedFrames || 0} 實戰影格）</span>
-        <span class="text-[11px] text-slate-300">畫布已同步繪製雙人 17 點骨架、手部偵測框、球拍傾角與揮拍軌跡弧線</span>
+        <span class="font-semibold text-cyan-200">${escapeHtml(pose.engine || 'RTMO-s + Hand + Jersey Re-ID + ITTF')} · 採樣 ${pose.sampleFps || '--'} fps（共 ${pose.analyzedFrames || 0} 實戰影格）</span>
+        <span class="text-[11px] text-slate-300">雙人骨架、慣用手與球衣身分已跨局鎖定，換邊後青色/橘色骨架自動跟隨本人！</span>
       `;
+
+      // Render v3.2 ITTF Side-Swap & Jersey Re-ID Identity Timeline Bar
+      if (el.biomechIdentityBar) {
+        if (idt) {
+          el.biomechIdentityBar.classList.remove('hidden');
+          const alignLabel = idt.alignmentMethod === 'serve_ball_motion_aligned_flipped'
+            ? '首局發球＋首球自動反轉對齊計分板 A/B'
+            : idt.alignmentMethod === 'serve_ball_motion_aligned'
+              ? '首局發球＋首球已驗證對齊計分板 A/B'
+              : '依起始左/近＝A、右/遠＝B 錨定';
+          const jA = idt.playerJerseys?.A || {};
+          const jB = idt.playerJerseys?.B || {};
+          const swaps = idt.sideSwapEvents || [];
+          const swapChips = swaps.length
+            ? swaps.map((ev) => `
+                <button type="button" class="btn-jump-time inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/35 text-emerald-200 text-[11px] transition cursor-pointer" data-time="${ev.t}">
+                  <span class="font-mono font-bold text-emerald-300">${formatTime(ev.t)}</span>
+                  <span>${escapeHtml(ev.reason)}</span>
+                </button>
+              `).join('')
+            : '<span class="text-slate-400">本片段未跨越換邊點（單局內保持原站位，已透過球衣 Re-ID 與 ITTF 規則持續鎖定 AB）</span>';
+          el.biomechIdentityBar.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 font-semibold text-emerald-300">
+                <span>🧭 ITTF 換邊規則（${idt.bestOf === 7 ? '七戰四勝' : '五戰三勝'}・每局＋決勝局 5 分換邊）× 球衣外觀 Re-ID</span>
+                <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-normal">${escapeHtml(alignLabel)}</span>
+              </div>
+              <div class="flex items-center gap-3 text-[11px] text-slate-300">
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full border border-white/50" style="background:${escapeHtml(jA.hex || '#22d3ee')}"></span>${escapeHtml(shortPlayerName(state.players.A))}：${escapeHtml(jA.colorLabel || '球衣')}</span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full border border-white/50" style="background:${escapeHtml(jB.hex || '#fb923c')}"></span>${escapeHtml(shortPlayerName(state.players.B))}：${escapeHtml(jB.colorLabel || '球衣')}</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 pt-0.5">${swapChips}</div>
+          `;
+        } else {
+          el.biomechIdentityBar.classList.add('hidden');
+        }
+      }
 
       const renderPlayerCard = (side, name, bio, accent) => {
         if (!bio) return '';
@@ -2726,14 +2791,22 @@
         const nearP = depth.nearPct ?? 0, midP = depth.midPct ?? 0, farP = depth.farPct ?? 0;
         const fhP = bio.forehandPct, bhP = bio.backhandPct;
         const kneeTone = bio.avgKneeFlexionDeg == null ? 'text-slate-400' : (bio.avgKneeFlexionDeg <= 150 ? 'text-emerald-300' : 'text-amber-300');
+        const handConfStr = bio.dominantHandConfidence != null ? ` (${Math.round(bio.dominantHandConfidence * 100)}%)` : '';
+        const jerseyTag = bio.jerseyColorLabel
+          ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-300"><span class="w-2 h-2 rounded-full border border-white/40" style="background:${escapeHtml(bio.jerseyColorHex || '#64748b')}"></span>${escapeHtml(bio.jerseyColorLabel)}</span>`
+          : '';
         return `
           <div class="studio-subcard rounded-xl p-4 border ${accent.border} space-y-3">
             <div class="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <h3 class="text-sm font-bold ${accent.title}">${escapeHtml(name)}</h3>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h3 class="text-sm font-bold ${accent.title}">${escapeHtml(name)}</h3>
+                  ${jerseyTag}
+                </div>
                 <p class="text-[11px] text-slate-400">骨架覆蓋 ${bio.poseCoveragePct ?? 0}% · 手部偵測 ${bio.handDetectionPct ?? 0}% · 球拍膠皮辨識 ${bio.racketBladeDetectPct ?? 0}%</p>
+                ${bio.dominantHandEvidence ? `<p class="text-[10px] text-cyan-300/90 mt-0.5">AI 慣用手依據：${escapeHtml(bio.dominantHandEvidence)}</p>` : ''}
               </div>
-              <span class="px-2.5 py-1 rounded-md text-[11px] font-bold ${accent.pill}">${escapeHtml(bio.dominantHandLabel || '自動判定')}</span>
+              <span class="px-2.5 py-1 rounded-md text-[11px] font-bold ${accent.pill}" title="${escapeHtml(bio.dominantHandEvidence || '由骨架與球拍自動判別')}">${escapeHtml(bio.dominantHandLabel || '自動判定')}${handConfStr}</span>
             </div>
 
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
@@ -3501,26 +3574,29 @@
   function generateReportText(m) {
     const activePlayer = state.perspective === 'A' ? state.players.A : state.players.B;
     const oppPlayer = state.perspective === 'A' ? state.players.B : state.players.A;
-    const styleText = el.selectStyle.options[el.selectStyle.selectedIndex]?.text || '';
     const bs = state.bounceSummary || { total: 0, short: 0, long: 0 };
     const pose = state.poseTracking || {};
     const bioA = pose.playerBiomechanics?.A;
     const bioB = pose.playerBiomechanics?.B;
+    const idt = pose.identityTracking || null;
     const cb = state.coachingPlaybook;
+    const autoHandText = (pose.enabled && (bioA || bioB))
+      ? `${shortPlayerName(state.players.A)}：${bioA?.dominantHandLabel || '自動'}${bioA?.dominantHandConfidence ? ` (${Math.round(bioA.dominantHandConfidence * 100)}%)` : ''}${bioA?.jerseyColorLabel ? `・${bioA.jerseyColorLabel}` : ''}｜${shortPlayerName(state.players.B)}：${bioB?.dominantHandLabel || '自動'}${bioB?.dominantHandConfidence ? ` (${Math.round(bioB.dominantHandConfidence * 100)}%)` : ''}${bioB?.jerseyColorLabel ? `・${bioB.jerseyColorLabel}` : ''}${idt ? `｜ITTF 換邊偵測 ${idt.swapCount || 0} 次` : ''}`
+      : '由 RTMO-s 骨架與球拍自動識別（尚未執行骨架追蹤）';
     const provLabel = (state.dataProvenance === 'hd_25fps_pose_racket_measured' || state.dataProvenance === 'hd_25fps_ball_tracking')
-      ? `SpinLab Pro 3.1 完整實測（25fps 著台 ${bs.total} 次：${bs.short} 短 / ${bs.long} 長${pose.enabled ? `；RTMO-s 骨架覆蓋 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%` : ''}）`
+      ? `SpinLab Pro 3.2 完整實測（25fps 著台 ${bs.total} 次：${bs.short} 短 / ${bs.long} 長${pose.enabled ? `；RTMO-s 骨架覆蓋 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%` : ''}）`
       : state.dataProvenance === 'prescan_camera_only'
         ? 'YouTube 時間軸模式（已辨識實戰與重播時間點；球速/短長球/骨架需下載 HD MP4）'
         : 'HD 視覺實測分析';
     const strokesSummary = m.avgStrokes != null ? `平均 ${m.avgStrokes.toFixed(1)} 板/回合` : '板數未實測';
     const speedSummary = m.peakSpeed != null ? `最高球速 ${m.peakSpeed} km/h` : '球速未實測';
     const lines = [
-      `# SpinLab Pro 3.1 — AI 桌球骨架、手拍球追蹤與戰略檢討報告`,
+      `# SpinLab Pro 3.2 — AI 桌球骨架、自動慣用手、ITTF 換邊追蹤與戰略檢討報告`,
       `- **賽事影片**：${state.videoName}${state.youtubeUrl ? ` (${state.youtubeUrl})` : ''}`,
       `- **數據來源透明度**：${provLabel}`,
       `- **對陣選手 (OCR / 賽事識別)**：${state.players.A} vs ${state.players.B}`,
       `- **統計分析視角**：**${activePlayer}**（對手：${oppPlayer}）`,
-      `- **打法設定**：${styleText}`,
+      `- **AI 自動辨識慣用手與球衣換邊**：${autoHandText}`,
       `- **純固定球桌自動切割**：${state.cleanCut ? `原片 ${state.cleanCut.rawDuration}s → 純對打連續檔 ${state.cleanCut.cleanDuration}s（共 ${state.cleanCut.segmentCount} 段，已移除 ${state.cleanCut.removedSec}s 重播與特寫）` : '未產生'}`,
       `- **AI 多機位與重播過濾**：主轉播機位覆蓋率 ${Math.round((state.mainCamCoverage || 0) * 100)}%，共識別 **${m.total}** 個實戰回合，自動過濾排除 **${m.replaysCount}** 段慢動作重播`,
       `- **綜合戰績**：${m.wins} 得分 / ${m.losses} 失分（得分率 ${m.decided ? m.winRate + '%' : '待標記'}，${strokesSummary}，${speedSummary}）`,
@@ -4016,7 +4092,6 @@
     if (el.chkAutoCut) el.chkAutoCut.addEventListener('change', () => { state.settings.autoCutFixedTable = el.chkAutoCut.checked; });
     if (el.toggleSkeleton) el.toggleSkeleton.addEventListener('change', () => { state.settings.showSkeleton = el.toggleSkeleton.checked; renderCurrentFrame(); });
     if (el.toggleRacket) el.toggleRacket.addEventListener('change', () => { state.settings.showRacket = el.toggleRacket.checked; renderCurrentFrame(); });
-    el.selectStyle.addEventListener('change', () => { state.settings.style = el.selectStyle.value; generateReportText(computeMetrics()); });
     if (el.selectMaxDuration) {
       el.selectMaxDuration.addEventListener('change', () => {
         state.settings.maxDuration = Number(el.selectMaxDuration.value) || 0;

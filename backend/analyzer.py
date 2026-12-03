@@ -161,15 +161,17 @@ def map_point_to_zone(
     ny: float,
     roi: Dict[str, float],
     orientation: str = "horizontal_wtt",
+    slot0_dom_hand: str = "right",
+    slot1_dom_hand: str = "right",
 ) -> str:
     """Map normalized frame coordinate (nx, ny) to 6 tactical table zones (短球 / 長球 × 正手 / 中路 / 反手).
 
-    - horizontal_wtt: Net is VERTICAL at rx = 0.50 (left player vs right player).
+    - horizontal_wtt: Net is VERTICAL at rx = 0.50 (slot0 = left player vs slot1 = right player).
         Short = near center net (|rx - 0.50| < 0.25); Long = near left/right baselines.
-        FH/Mid/BH maps along vertical ry axis according to each player's facing direction.
-    - vertical_club: Net is HORIZONTAL at ry = 0.50 (far player vs near player).
+        FH/Mid/BH maps along vertical ry axis according to each side's facing direction AND dominant hand!
+    - vertical_club: Net is HORIZONTAL at ry = 0.50 (slot0 = near/bottom player vs slot1 = far/top player).
         Short = near center net (|ry - 0.50| < 0.25); Long = near far/near baselines.
-        FH/Mid/BH maps along horizontal rx axis.
+        FH/Mid/BH maps along horizontal rx axis according to each side's facing direction AND dominant hand!
     """
     rx = max(0.0, min(1.0, (nx - roi["x"]) / max(0.05, roi["w"])))
     ry = max(0.0, min(1.0, (ny - roi["y"]) / max(0.05, roi["h"])))
@@ -177,18 +179,35 @@ def map_point_to_zone(
     if orientation == "horizontal_wtt":
         is_short = abs(rx - 0.50) < 0.25
         depth = "短" if is_short else "長"
-        # Right half (rx >= 0.50, player facing left): far sideline ry < 0.34 is FH, near ry >= 0.67 is BH
-        # Left half  (rx < 0.50, player facing right): near sideline ry >= 0.67 is FH, far ry < 0.34 is BH
         if rx >= 0.50:
-            lane = "正手" if ry < 0.34 else ("中路" if ry < 0.67 else "反手")
+            # Right half (slot1, facing -X): right-hander FH is far (ry < 0.34); left-hander FH is near (ry >= 0.67)
+            if slot1_dom_hand == "left":
+                lane = "反手" if ry < 0.34 else ("中路" if ry < 0.67 else "正手")
+            else:
+                lane = "正手" if ry < 0.34 else ("中路" if ry < 0.67 else "反手")
         else:
-            lane = "反手" if ry < 0.34 else ("中路" if ry < 0.67 else "正手")
+            # Left half (slot0, facing +X): right-hander FH is near (ry >= 0.67); left-hander FH is far (ry < 0.34)
+            if slot0_dom_hand == "left":
+                lane = "正手" if ry < 0.34 else ("中路" if ry < 0.67 else "反手")
+            else:
+                lane = "反手" if ry < 0.34 else ("中路" if ry < 0.67 else "正手")
         return f"{lane}{depth}"
 
-    # vertical_club (full-table behind-the-player view with horizontal net at ry = 0.50)
+    # vertical_club (behind-the-player view with horizontal net at ry = 0.50)
     is_short = abs(ry - 0.50) < 0.25
     depth = "短" if is_short else "長"
-    lane = "反手" if rx < 0.34 else ("中路" if rx < 0.67 else "正手")
+    if ry >= 0.50:
+        # Near/bottom half (slot0, facing -Y): right-hander FH is right (rx >= 0.67); left-hander FH is left (rx < 0.34)
+        if slot0_dom_hand == "left":
+            lane = "正手" if rx < 0.34 else ("中路" if rx < 0.67 else "反手")
+        else:
+            lane = "反手" if rx < 0.34 else ("中路" if rx < 0.67 else "正手")
+    else:
+        # Far/top half (slot1, facing +Y): right-hander FH is left (rx < 0.34); left-hander FH is right (rx >= 0.67)
+        if slot1_dom_hand == "left":
+            lane = "反手" if rx < 0.34 else ("中路" if rx < 0.67 else "正手")
+        else:
+            lane = "正手" if rx < 0.34 else ("中路" if rx < 0.67 else "反手")
     return f"{lane}{depth}"
 
 
@@ -1552,7 +1571,7 @@ def analyze_video_file(
                         max_spd = sp
                 pt["speed"] = round(max_spd, 1) if max_spd > 0.0 else 0.0
 
-    # Phase 5 (Pass 2B): Multi-Player RTMO-s ONNX Skeleton + RTMDet-Nano-Hand + Racket Blade & Biomechanics
+    # Phase 5 (Pass 2B): Multi-Player RTMO-s ONNX Skeleton + RTMDet-Nano-Hand + Jersey Re-ID + ITTF Side-Swap + Auto Handedness
     pose_result: Dict[str, Any] = {
         "enabled": False,
         "poseTimeline": [],
@@ -1561,7 +1580,7 @@ def analyze_video_file(
     if enable_pose_tracking and rallies:
         try:
             if progress_cb:
-                progress_cb(61, f"啟動 Pass 2B（RTMO-s 雙人骨架 ＋ 手部 ＋ 球拍軌跡與生物力學實測）...")
+                progress_cb(61, f"啟動 Pass 2B（RTMO-s 雙人骨架 ＋ 自動左右手與球拍 ＋ 球衣 Re-ID ＋ ITTF 換邊追蹤）...")
             pose_result = analyze_pose_and_racket_for_rallies(
                 video_path=video_path,
                 rallies=rallies,
@@ -1569,6 +1588,8 @@ def analyze_video_file(
                 orientation=resolved_orientation,
                 frame_labels=cam_data["frame_labels"],
                 ball_impacts_hint=impact_events,
+                score_timeline=score_data["timeline"],
+                ball_tracks_hint=ball_tracks,
                 target_fps=6.0,
                 max_pose_frames=0,
                 progress_cb=progress_cb,
@@ -1583,6 +1604,56 @@ def analyze_video_file(
                 "poseTimeline": [],
                 "playerBiomechanics": {},
             }
+
+    # Phase 5B: Post-refine rally courtSides & bounce FH/BH zones using auto-detected dominant hands & ITTF/Re-ID side swaps!
+    id_track = pose_result.get("identityTracking") if isinstance(pose_result, dict) else None
+    p_bio = pose_result.get("playerBiomechanics") if isinstance(pose_result, dict) else None
+    if id_track and p_bio:
+        dom_a = (p_bio.get("A") or {}).get("dominantHand") or "right"
+        dom_b = (p_bio.get("B") or {}).get("dominantHand") or "right"
+        slot_map_all = id_track.get("slotToPlayer") or {}
+        court_map_all = id_track.get("rallyCourtSides") or {}
+
+        for r in rallies:
+            rk = str(r["id"])
+            cs_info = court_map_all.get(rk)
+            smap = slot_map_all.get(rk, {"slot0": "A", "slot1": "B"})
+            if cs_info:
+                r["courtSides"] = {"A": cs_info["A"], "B": cs_info["B"]}
+                r["sidesSwapped"] = bool(cs_info.get("swapped", False))
+            slot0_hand = dom_a if smap.get("slot0", "A") == "A" else dom_b
+            slot1_hand = dom_b if smap.get("slot1", "B") == "B" else dom_a
+
+            r_bounces = r.get("bounces") or []
+            for b in r_bounces:
+                b["zone"] = map_point_to_zone(
+                    b["x"], b["y"], roi, resolved_orientation,
+                    slot0_dom_hand=slot0_hand, slot1_dom_hand=slot1_hand,
+                )
+                # Map physical bounce tableSide to actual receiving player identity ('A' or 'B')
+                tside = b.get("tableSide")
+                if tside in ("left", "near"):
+                    b["receiverPlayer"] = smap.get("slot0", "A")
+                elif tside in ("right", "far"):
+                    b["receiverPlayer"] = smap.get("slot1", "B")
+            if r_bounces:
+                r["zone"] = r_bounces[-1]["zone"]
+
+        # Sync top-level bounce_events list too (same dicts if referenced, or update by rallyId)
+        for b in bounce_events:
+            rk = str(b.get("rallyId", ""))
+            smap = slot_map_all.get(rk, {"slot0": "A", "slot1": "B"})
+            slot0_hand = dom_a if smap.get("slot0", "A") == "A" else dom_b
+            slot1_hand = dom_b if smap.get("slot1", "B") == "B" else dom_a
+            b["zone"] = map_point_to_zone(
+                b["x"], b["y"], roi, resolved_orientation,
+                slot0_dom_hand=slot0_hand, slot1_dom_hand=slot1_hand,
+            )
+            tside = b.get("tableSide")
+            if tside in ("left", "near"):
+                b["receiverPlayer"] = smap.get("slot0", "A")
+            elif tside in ("right", "far"):
+                b["receiverPlayer"] = smap.get("slot1", "B")
 
     # Phase 6: Auto-Cut & Merge Categorized Multi-Angle MP4 Tracks (Fixed Table, Serve Eye-Level, Oblique, Replay, Pan, Close-Up)
     clean_cut: Optional[Dict[str, Any]] = None

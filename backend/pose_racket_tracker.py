@@ -22,6 +22,11 @@ import cv2
 import numpy as np
 
 from paths import get_models_dir, resolve_model_path
+from player_identity import (
+    extract_player_appearance,
+    infer_dominant_hand_from_evidence,
+    resolve_match_player_identities,
+)
 
 # Apache 2.0 ONNX Model Zoo mirrors (OpenMMLab official exports mirrored on HuggingFace)
 MODEL_SPECS: Dict[str, Dict[str, str]] = {
@@ -485,12 +490,14 @@ def analyze_pose_and_racket_for_rallies(
     orientation: str,
     frame_labels: Optional[List[Dict[str, Any]]] = None,
     ball_impacts_hint: Optional[List[Dict[str, Any]]] = None,
+    score_timeline: Optional[List[Dict[str, Any]]] = None,
+    ball_tracks_hint: Optional[List[Dict[str, Any]]] = None,
     target_fps: float = 6.0,
     max_pose_frames: int = 220,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
-    """Run RTMO-s multi-player skeleton + RTMDet-Nano-Hand + Racket Blade & Biomechanics analysis
-    across all verified live rallies (never silently skipping rallies whose floor didn't match WTT heuristics).
+    """Run RTMO-s multi-player skeleton + RTMDet-Nano-Hand + Racket Blade + Jersey Re-ID + ITTF Side-Swap
+    Identity Tracking & Auto Handedness Biomechanics across all verified live rallies.
     """
     pose_det = get_pose_detector(auto_download=True)
     hand_det = get_hand_detector(auto_download=True)
@@ -557,29 +564,25 @@ def analyze_pose_and_racket_for_rallies(
         idx = max(0, min(len(label_types) - 1, idx))
         return label_types[idx]
 
-    raw_frames_data: List[Dict[str, Any]] = []
-    ema_kpts: Dict[str, Optional[np.ndarray]] = {"A": None, "B": None}
+    # Step 1: Collect physical court-slot observations ('slot0'=Left/Near, 'slot1'=Right/Far)
+    # plus per-rally Jersey Re-ID histograms & early-rally serve-arm activity BEFORE assigning persistent A/B IDs!
+    raw_frames_slots: List[Dict[str, Any]] = []
+    rally_slot_stats: Dict[int, Dict[str, Any]] = {}
+    ema_kpts: Dict[str, Optional[np.ndarray]] = {"slot0": None, "slot1": None}
     ema_alpha = 0.62
-
-    # Collect per-player raw series for post-pass dominant-hand lock & biomechanics
-    wrist_motion_acc: Dict[str, Dict[str, float]] = {
-        "A": {"left": 0.0, "right": 0.0},
-        "B": {"left": 0.0, "right": 0.0},
-    }
     prev_wrists_px: Dict[str, Dict[str, Optional[np.ndarray]]] = {
-        "A": {"left": None, "right": None},
-        "B": {"left": None, "right": None},
+        "slot0": {"left": None, "right": None},
+        "slot1": {"left": None, "right": None},
     }
+    prev_slot_t: Dict[str, Optional[float]] = {"slot0": None, "slot1": None}
 
     total_rallies = max(1, len(rallies))
     analyzed_frames = 0
-    detected_frames = {"A": 0, "B": 0}
-    hand_detected_frames = {"A": 0, "B": 0}
-    blade_detected_frames = {"A": 0, "B": 0}
 
     for r_idx, rally in enumerate(rallies):
         rid = int(rally.get("id", r_idx + 1))
-        rs = max(0.0, float(rally.get("start", 0.0)) - 0.65)
+        rs_orig = float(rally.get("start", 0.0))
+        rs = max(0.0, rs_orig - 0.65)
         re = float(rally.get("end", rs + 2.0)) + 0.45
         start_f = int(round(rs * native_fps))
         end_f = int(round(re * native_fps))
@@ -590,15 +593,25 @@ def analyze_pose_and_racket_for_rallies(
         hi_k = bisect_right(label_times, re)
         rally_has_main = any(label_types[k] == "main_broadcast" for k in range(lo_k, hi_k))
 
-        ema_kpts["A"] = None
-        ema_kpts["B"] = None
-        prev_wrists_px["A"] = {"left": None, "right": None}
-        prev_wrists_px["B"] = {"left": None, "right": None}
+        rally_slot_stats[rid] = {
+            "slot0_embs": [],
+            "slot1_embs": [],
+            "slot0_bgrs": [],
+            "slot1_bgrs": [],
+            "slot0_early_motion": 0.0,
+            "slot1_early_motion": 0.0,
+        }
+        ema_kpts["slot0"] = None
+        ema_kpts["slot1"] = None
+        prev_wrists_px["slot0"] = {"left": None, "right": None}
+        prev_wrists_px["slot1"] = {"left": None, "right": None}
+        prev_slot_t["slot0"] = None
+        prev_slot_t["slot1"] = None
         prev_gray: Optional[np.ndarray] = None
 
         if progress_cb:
             pct = 62 + int(22 * (r_idx / total_rallies))
-            progress_cb(pct, f"RTMO-s 骨架＋手部＋球拍追蹤（回合 #{rid}/{total_rallies}）...")
+            progress_cb(pct, f"RTMO-s 骨架＋球拍＋球衣 Re-ID 追蹤（回合 #{rid}/{total_rallies}）...")
 
         f_no = start_f
         while f_no <= end_f:
@@ -621,19 +634,20 @@ def analyze_pose_and_racket_for_rallies(
             analyzed_frames += 1
             cur_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             boxes, kpts, scs = pose_det.detect(frame, score_thr=0.22, nms_thr=0.50)
-            assigned = _assign_players(boxes, kpts, scs, w, h, table_roi, orientation)
+            assigned_raw = _assign_players(boxes, kpts, scs, w, h, table_roi, orientation)
+            # Map physical screen positions cleanly: 'slot0' = Left/Near, 'slot1' = Right/Far
+            slot_entries = {"slot0": assigned_raw["A"], "slot1": assigned_raw["B"]}
 
-            frame_players: Dict[str, Any] = {}
-            for side in ("A", "B"):
-                entry = assigned[side]
+            frame_slots: Dict[str, Any] = {}
+            for slot_k in ("slot0", "slot1"):
+                entry = slot_entries[slot_k]
                 if entry is None:
                     continue
-                detected_frames[side] += 1
                 box, kp_xy, kp_sc = entry
 
-                # Temporal EMA smoothing per visible joint
-                if ema_kpts[side] is not None:
-                    prev_xy = ema_kpts[side]
+                # Temporal EMA smoothing per visible joint (within same physical slot during a single rally)
+                if ema_kpts[slot_k] is not None:
+                    prev_xy = ema_kpts[slot_k]
                     blended = kp_xy.copy()
                     for j in range(17):
                         if kp_sc[j] >= 0.22:
@@ -641,20 +655,44 @@ def analyze_pose_and_racket_for_rallies(
                         else:
                             blended[j] = prev_xy[j]
                     kp_xy = blended
-                ema_kpts[side] = kp_xy.copy()
+                ema_kpts[slot_k] = kp_xy.copy()
 
-                # Accumulate wrist motion for automatic dominant-hand identification
+                # Skeleton-guided Jersey & Shorts Appearance Fingerprint (Re-ID)
+                if len(rally_slot_stats[rid][f"{slot_k}_embs"]) < 14:
+                    app = extract_player_appearance(frame, kp_xy, kp_sc, box)
+                    if app is not None:
+                        rally_slot_stats[rid][f"{slot_k}_embs"].append(app["emb"])
+                        rally_slot_stats[rid][f"{slot_k}_bgrs"].append(app["bgr"])
+
+                # Measure per-hand wrist displacement + explosive forward-swing bursts toward table
+                hand_motion = {"left": 0.0, "right": 0.0}
+                fast_swing = {"left": 0.0, "right": 0.0}
+                dt_slot = (t_sec - prev_slot_t[slot_k]) if prev_slot_t[slot_k] is not None else 0.0
                 for hand_side, w_idx in (("left", KP_L_WRIST), ("right", KP_R_WRIST)):
                     if kp_sc[w_idx] >= 0.22:
                         cur_w = kp_xy[w_idx]
-                        pw = prev_wrists_px[side][hand_side]
+                        pw = prev_wrists_px[slot_k][hand_side]
                         if pw is not None:
                             mv = float(np.linalg.norm(cur_w - pw))
                             if mv < w * 0.16:
-                                wrist_motion_acc[side][hand_side] += mv
-                        prev_wrists_px[side][hand_side] = cur_w.copy()
+                                hand_motion[hand_side] = mv
+                                if t_sec <= rs_orig + 1.15:
+                                    rally_slot_stats[rid][f"{slot_k}_early_motion"] += mv
+                                if 0.04 <= dt_slot <= 0.65:
+                                    dx_n = float(cur_w[0] - pw[0]) / max(1.0, float(w))
+                                    dy_n = float(cur_w[1] - pw[1]) / max(1.0, float(h))
+                                    v_ms = math.hypot(dx_n * m_per_nx, dy_n * m_per_ny) / dt_slot
+                                    toward_tbl = (
+                                        (dx_n > 0.003 if slot_k == "slot0" else dx_n < -0.003)
+                                        if orientation == "horizontal_wtt"
+                                        else (dy_n < -0.003 if slot_k == "slot0" else dy_n > 0.003)
+                                    )
+                                    if toward_tbl and 2.0 <= v_ms <= 34.0:
+                                        fast_swing[hand_side] = mv
+                        prev_wrists_px[slot_k][hand_side] = cur_w.copy()
+                prev_slot_t[slot_k] = t_sec
 
-                # Hand detection inside padded player bbox using RTMDet-Nano-Hand (3.8 MB ONNX, every 2nd pose frame for fast CPU)
+                # Hand detection inside padded player bbox using RTMDet-Nano-Hand (every 2nd pose frame for fast CPU)
                 hand_boxes_full: List[np.ndarray] = []
                 if hand_det is not None and (analyzed_frames % 2 == 1):
                     pbw = max(12.0, float(box[2] - box[0]))
@@ -670,14 +708,11 @@ def analyze_pose_and_racket_for_rallies(
                         for hb in hboxes:
                             hw = float(hb[2] - hb[0])
                             hh = float(hb[3] - hb[1])
-                            # Reject oversized torso-level false positives so hand box hugs the actual hand
                             if hw > max(64.0, pbh * 0.42) or hh > max(64.0, pbh * 0.36):
                                 continue
                             hand_boxes_full.append(
                                 np.array([hb[0] + cx0, hb[1] + cy0, hb[2] + cx0, hb[3] + cy0, hb[4]], dtype=np.float32)
                             )
-                        if hand_boxes_full:
-                            hand_detected_frames[side] += 1
 
                 # Match detected hand boxes closest to left/right wrists
                 matched_hands: Dict[str, Optional[np.ndarray]] = {"left": None, "right": None}
@@ -696,7 +731,7 @@ def analyze_pose_and_racket_for_rallies(
                             best_hb = hb
                     matched_hands[hand_side] = best_hb
 
-                # Compute racket candidate for BOTH hands now; final playing hand is locked after scanning all rallies
+                # Compute racket candidate for BOTH hands now; playing hand is resolved per player identity after Step 2
                 racket_cands: Dict[str, Dict[str, Any]] = {}
                 for hand_side, w_idx, e_idx in (
                     ("left", KP_L_WRIST, KP_L_ELBOW),
@@ -762,13 +797,15 @@ def analyze_pose_and_racket_for_rallies(
                     round(float(np.clip(box[3] / h, 0.0, 1.0)), 4),
                 ]
 
-                frame_players[side] = {
+                frame_slots[slot_k] = {
+                    "courtSlot": slot_k,
                     "bbox": box_norm,
                     "kpts": kpts_norm,
                     "kneeDeg": knee_deg,
                     "elbowDegs": elbow_degs,
                     "shWidthRatio": round(sh_width, 3) if sh_width is not None else None,
                     "torsoTwistDeg": torso_twist_deg,
+                    "hasAnyHandBox": bool(hand_boxes_full),
                     "matchedHands": {
                         hs: (
                             [
@@ -783,32 +820,132 @@ def analyze_pose_and_racket_for_rallies(
                         for hs, hb in matched_hands.items()
                     },
                     "racketCands": racket_cands,
+                    "handMotion": hand_motion,
+                    "fastSwing": fast_swing,
                 }
 
-            if frame_players:
-                raw_frames_data.append({"t": t_sec, "rallyId": rid, "players": frame_players})
+            if frame_slots:
+                raw_frames_slots.append({"t": t_sec, "rallyId": rid, "slots": frame_slots})
 
             prev_gray = cur_gray
             f_no += 1
 
     cap.release()
 
-    # Step 2: Lock each player's dominant playing hand (left vs right)
-    # Combine cumulative wrist movement + blade detection hits
-    blade_hits_hand: Dict[str, Dict[str, int]] = {"A": {"left": 0, "right": 0}, "B": {"left": 0, "right": 0}}
-    for fd in raw_frames_data:
-        for side, pdata in fd["players"].items():
-            for hs, rc in pdata.get("racketCands", {}).items():
-                if rc.get("bladeDetected"):
-                    blade_hits_hand[side][hs] += 1
+    # Step 1B: Resolve Persistent Player A / Player B Identities across every game & side swap
+    # (ITTF End-of-Game Swap + Deciding-Game 5-Point Swap + Skeleton-Guided Jersey Re-ID + Game-1 Serve Alignment!)
+    identity_info = resolve_match_player_identities(
+        rallies=rallies,
+        rally_slot_stats=rally_slot_stats,
+        orientation=orientation,
+        score_timeline=score_timeline,
+        ball_tracks=ball_tracks_hint,
+        table_roi=table_roi,
+    )
+    slot_to_player_map = identity_info["slotToPlayer"]
+    player_court_side_map = identity_info["playerCourtSide"]
+    rally_swapped_map = identity_info["rallySwapped"]
+    player_jerseys = identity_info["playerJerseys"]
 
-    dominant_hand: Dict[str, str] = {}
-    for side in ("A", "B"):
-        l_score = wrist_motion_acc[side]["left"] + blade_hits_hand[side]["left"] * 22.0
-        r_score = wrist_motion_acc[side]["right"] + blade_hits_hand[side]["right"] * 22.0
-        dominant_hand[side] = "left" if l_score > r_score * 1.06 else "right"
+    # Remap every frame's physical slots into persistent Player A / Player B records (keeping courtSlot for geometry!)
+    raw_frames_data: List[Dict[str, Any]] = []
+    detected_frames = {"A": 0, "B": 0}
+    hand_detected_frames = {"A": 0, "B": 0}
+    blade_detected_frames = {"A": 0, "B": 0}
+
+    for fd in raw_frames_slots:
+        rid = fd["rallyId"]
+        smap = slot_to_player_map.get(rid, {"slot0": "A", "slot1": "B"})
+        mapped_players: Dict[str, Any] = {}
+        for slot_k, pdata in fd["slots"].items():
+            p_id = smap.get(slot_k, "A" if slot_k == "slot0" else "B")
+            detected_frames[p_id] += 1
+            if pdata.get("hasAnyHandBox"):
+                hand_detected_frames[p_id] += 1
+            mapped_players[p_id] = pdata
+        raw_frames_data.append(
+            {
+                "t": fd["t"],
+                "rallyId": rid,
+                "sidesSwapped": bool(rally_swapped_map.get(rid, False)),
+                "players": mapped_players,
+            }
+        )
+
+    # Step 2: 100% Automatic Multi-Cue Dominant-Hand Inference per Resolved Player Identity ('A' & 'B')
+    # Combines: (1) 25fps Ball-Impact Proximity, (2) Racket Blade Detection, (3) Fast Forward Swings,
+    # (4) Hand-Box Detections, and (5) Total Wrist Motion — pooled accurately across all side swaps!
+    imp_list = sorted(ball_impacts_hint or [], key=lambda x: float(x.get("t", 0.0)))
+    imp_ts = [float(x.get("t", 0.0)) for x in imp_list]
+
+    hand_ev: Dict[str, Dict[str, float]] = {
+        side: {
+            "blade_left": 0.0,
+            "blade_right": 0.0,
+            "impact_left": 0.0,
+            "impact_right": 0.0,
+            "fast_swing_left": 0.0,
+            "fast_swing_right": 0.0,
+            "wrist_motion_left": 0.0,
+            "wrist_motion_right": 0.0,
+            "hand_hits_left": 0.0,
+            "hand_hits_right": 0.0,
+        }
+        for side in ("A", "B")
+    }
+
+    for fd in raw_frames_data:
+        t_f = fd["t"]
+        lo_i = bisect_left(imp_ts, t_f - 0.20) if imp_ts else 0
+        hi_i = bisect_right(imp_ts, t_f + 0.20) if imp_ts else 0
+        near_imps = imp_list[lo_i:hi_i] if hi_i > lo_i else []
+
+        for side, pdata in fd["players"].items():
+            ev = hand_ev[side]
+            hm = pdata.get("handMotion") or {}
+            fs = pdata.get("fastSwing") or {}
+            ev["wrist_motion_left"] += float(hm.get("left", 0.0))
+            ev["wrist_motion_right"] += float(hm.get("right", 0.0))
+            ev["fast_swing_left"] += float(fs.get("left", 0.0))
+            ev["fast_swing_right"] += float(fs.get("right", 0.0))
+
+            mh = pdata.get("matchedHands") or {}
+            if mh.get("left") is not None:
+                ev["hand_hits_left"] += 1.0
+            if mh.get("right") is not None:
+                ev["hand_hits_right"] += 1.0
+
+            rc_map = pdata.get("racketCands") or {}
+            for hs in ("left", "right"):
+                rc = rc_map.get(hs)
+                if rc and rc.get("bladeDetected"):
+                    ev[f"blade_{hs}"] += max(0.5, float(rc.get("confidence", 0.7)))
+
+            # Check 25fps ball-impact proximity to LEFT vs RIGHT wrist/racket
+            if near_imps:
+                kpts_n = pdata["kpts"]
+                l_pt = (rc_map["left"]["x"], rc_map["left"]["y"]) if "left" in rc_map else (
+                    (kpts_n[KP_L_WRIST][0], kpts_n[KP_L_WRIST][1]) if kpts_n[KP_L_WRIST][2] >= 0.20 else None
+                )
+                r_pt = (rc_map["right"]["x"], rc_map["right"]["y"]) if "right" in rc_map else (
+                    (kpts_n[KP_R_WRIST][0], kpts_n[KP_R_WRIST][1]) if kpts_n[KP_R_WRIST][2] >= 0.20 else None
+                )
+                if l_pt is not None and r_pt is not None:
+                    for imp in near_imps:
+                        ix, iy = float(imp["x"]), float(imp["y"])
+                        dl = math.hypot(l_pt[0] - ix, l_pt[1] - iy)
+                        dr = math.hypot(r_pt[0] - ix, r_pt[1] - iy)
+                        if min(dl, dr) < 0.16:
+                            if dl < dr * 0.80:
+                                ev["impact_left"] += 1.0
+                            elif dr < dl * 0.80:
+                                ev["impact_right"] += 1.0
+
+    hand_decisions = {side: infer_dominant_hand_from_evidence(hand_ev[side]) for side in ("A", "B")}
+    dominant_hand = {side: hand_decisions[side]["dominantHand"] for side in ("A", "B")}
 
     # Step 3: Compute kinematics, swing phases, FH/BH classification, stance depth, kinetic chain, and finalize timeline
+    # IMPORTANT: All geometric directions (endline, toward-table, FH/BH) use physical `courtSlot` so side swaps are 100% exact!
     pose_timeline: List[Dict[str, Any]] = []
     stats_acc: Dict[str, Dict[str, Any]] = {
         side: {
@@ -841,10 +978,16 @@ def analyze_pose_and_racket_for_rallies(
         t_sec = fd["t"]
         rid = fd["rallyId"]
         out_players: Dict[str, Any] = {}
+        cmap_r = player_court_side_map.get(
+            rid,
+            {"A": "left" if orientation == "horizontal_wtt" else "near", "B": "right" if orientation == "horizontal_wtt" else "far"},
+        )
 
         for side, pdata in fd["players"].items():
             dom = dominant_hand[side]
             off = "right" if dom == "left" else "left"
+            court_slot = pdata.get("courtSlot", "slot0" if side == "A" else "slot1")
+            is_slot0 = (court_slot == "slot0")  # Left in horizontal_wtt, Near/Bottom in vertical_club
             kpts = pdata["kpts"]
             sh_i = KP_L_SHOULDER if dom == "left" else KP_R_SHOULDER
             el_i = KP_L_ELBOW if dom == "left" else KP_R_ELBOW
@@ -875,12 +1018,12 @@ def analyze_pose_and_racket_for_rallies(
                 b = pdata["bbox"]
                 hip_c = (0.5 * (b[0] + b[2]), b[1] + 0.52 * (b[3] - b[1]))
 
-            # Calibrated distance from player's table endline (meters)
+            # Calibrated distance from player's CURRENT physical table endline (meters) — side-swap exact!
             if orientation == "horizontal_wtt":
-                endline_x = table_roi["x"] if side == "A" else (table_roi["x"] + table_roi["w"])
+                endline_x = table_roi["x"] if is_slot0 else (table_roi["x"] + table_roi["w"])
                 dist_m = abs(hip_c[0] - endline_x) * m_per_nx
             else:
-                endline_y = (table_roi["y"] + table_roi["h"]) if side == "A" else table_roi["y"]
+                endline_y = (table_roi["y"] + table_roi["h"]) if is_slot0 else table_roi["y"]
                 dist_m = abs(hip_c[1] - endline_y) * m_per_ny
             acc["dist_table_m"].append(float(np.clip(dist_m, 0.0, 4.5)))
 
@@ -892,16 +1035,14 @@ def analyze_pose_and_racket_for_rallies(
 
             if acc["prev_t"] is not None and acc["prev_rid"] == rid:
                 dt = t_sec - acc["prev_t"]
-                if 0.025 <= dt <= 0.25:
+                if 0.025 <= dt <= 0.65:
                     prev_s = acc["prev_state"]
-                    # Footwork movement distance (hip displacement)
                     ph = acc["prev_hip_center"]
                     if ph is not None:
                         dh_m = math.hypot((hip_c[0] - ph[0]) * m_per_nx, (hip_c[1] - ph[1]) * m_per_ny)
-                        if dh_m < 0.75:  # filter tracking jump
+                        if dh_m < 0.75:
                             acc["footwork_m"] += dh_m
 
-                    # Shoulder -> Elbow -> Wrist -> Racket linear speeds
                     def _pt_speed(cur_pt: Tuple[float, float], prev_pt: Optional[Tuple[float, float]]) -> float:
                         if prev_pt is None:
                             return 0.0
@@ -925,7 +1066,7 @@ def analyze_pose_and_racket_for_rallies(
                     if v_rk > 0.2:
                         acc["racket_speeds"].append(v_rk)
 
-                    # Detect swing phase & Forehand vs Backhand directly from wrist velocity + position relative to torso!
+                    # Detect swing phase & Forehand vs Backhand using CURRENT physical court slot & auto-detected hand!
                     if racket:
                         acc["racket_angles"].append(racket["angleDeg"])
                         prev_rk = prev_s.get("rk")
@@ -933,9 +1074,9 @@ def analyze_pose_and_racket_for_rallies(
                             dx_rk = racket["x"] - prev_rk[0]
                             dy_rk = racket["y"] - prev_rk[1]
                             toward_table = (
-                                (dx_rk > 0.004 if side == "A" else dx_rk < -0.004)
+                                (dx_rk > 0.004 if is_slot0 else dx_rk < -0.004)
                                 if orientation == "horizontal_wtt"
-                                else (dy_rk < -0.004 if side == "A" else dy_rk > 0.004)
+                                else (dy_rk < -0.004 if is_slot0 else dy_rk > 0.004)
                             )
                             if v_rk >= 2.2:
                                 swing_phase = "forward" if toward_table else "backswing"
@@ -944,24 +1085,22 @@ def analyze_pose_and_racket_for_rallies(
                             elif v_rk >= 1.1:
                                 swing_phase = "follow_through" if toward_table else "ready"
 
-                            # Forehand vs Backhand real classification at high-velocity forward swings
-                            # Debounce swings by >= 0.45s so each stroke counts once
                             if v_rk >= 2.6 and toward_table:
                                 if not acc["swing_peaks_t"] or (t_sec - acc["swing_peaks_t"][-1]) >= 0.45:
                                     acc["swing_peaks_t"].append(t_sec)
-                                    # Determine FH vs BH geometrically based on player's facing direction & handedness
                                     if orientation == "horizontal_wtt":
-                                        # Player A on left faces +X: Right-hander FH is bottom (+Y), Left-hander FH is top (-Y)
-                                        # Player B on right faces -X: Right-hander FH is top (-Y), Left-hander FH is bottom (+Y)
+                                        # slot0 (left) faces +X: Right-hander FH is bottom (+Y), Left-hander FH is top (-Y)
+                                        # slot1 (right) faces -X: Right-hander FH is top (-Y), Left-hander FH is bottom (+Y)
                                         dy_rel = kpts[wr_i][1] - hip_c[1]
-                                        if side == "A":
+                                        if is_slot0:
                                             is_fh = (dy_rel >= 0) if dom == "right" else (dy_rel < 0)
                                         else:
                                             is_fh = (dy_rel < 0) if dom == "right" else (dy_rel >= 0)
                                     else:
-                                        # Vertical club view: Player A at bottom faces -Y: Right-hander FH is +X
+                                        # slot0 (near/bottom) faces -Y: Right-hander FH is +X, Left-hander FH is -X
+                                        # slot1 (far/top) faces +Y: Right-hander FH is -X, Left-hander FH is +X
                                         dx_rel = kpts[wr_i][0] - hip_c[0]
-                                        if side == "A":
+                                        if is_slot0:
                                             is_fh = (dx_rel >= 0) if dom == "right" else (dx_rel < 0)
                                         else:
                                             is_fh = (dx_rel < 0) if dom == "right" else (dx_rel >= 0)
@@ -1017,6 +1156,9 @@ def analyze_pose_and_racket_for_rallies(
                 "bbox": pdata["bbox"],
                 "kpts": kpts,
                 "domHand": dom,
+                "domHandConf": hand_decisions[side]["confidence"],
+                "courtSide": cmap_r.get(side, "left" if is_slot0 else "right"),
+                "jerseyHex": player_jerseys[side]["hex"],
                 "kneeDeg": pdata["kneeDeg"],
                 "elbowDeg": elbow_deg,
                 "torsoTwistDeg": pdata["torsoTwistDeg"],
@@ -1027,9 +1169,16 @@ def analyze_pose_and_racket_for_rallies(
                 "racket": racket_out,
             }
 
-        pose_timeline.append({"t": t_sec, "rallyId": rid, "players": out_players})
+        pose_timeline.append(
+            {
+                "t": t_sec,
+                "rallyId": rid,
+                "sidesSwapped": fd["sidesSwapped"],
+                "players": out_players,
+            }
+        )
 
-    # Step 4: Summarize Biomechanical Metrics per Player
+    # Step 4: Summarize Biomechanical Metrics per Resolved Player Identity
     player_biomech: Dict[str, Any] = {}
     for side in ("A", "B"):
         acc = stats_acc[side]
@@ -1042,12 +1191,10 @@ def analyze_pose_and_racket_for_rallies(
         avg_elbow = round(float(np.mean(acc["elbow_degs"])), 1) if acc["elbow_degs"] else None
         std_elbow = round(float(np.std(acc["elbow_degs"])), 1) if len(acc["elbow_degs"]) >= 4 else None
 
-        # Torso rotation range (P90 - P10 of shoulder-width foreshortening & shoulder-hip twist)
         torso_rot = None
         if len(acc["torso_twists"]) >= 4:
             torso_rot = round(float(np.percentile(acc["torso_twists"], 90)), 1)
 
-        # Kinetic chain efficiency score (Frontiers 2025: Shoulder -> Elbow -> Wrist speed cascade)
         sh_p85 = float(np.percentile(acc["shoulder_speeds"], 85)) if len(acc["shoulder_speeds"]) >= 3 else 0.0
         el_p85 = float(np.percentile(acc["elbow_speeds"], 85)) if len(acc["elbow_speeds"]) >= 3 else 0.0
         wr_p85 = float(np.percentile(acc["wrist_speeds"], 85)) if len(acc["wrist_speeds"]) >= 3 else 0.0
@@ -1062,7 +1209,6 @@ def analyze_pose_and_racket_for_rallies(
             raw_k = 42.0 + whip_ratio * 20.0 + arm_drive * 12.0 - elbow_pen
             kinetic_score = int(round(max(25.0, min(98.0, raw_k))))
 
-        # Stance depth profile (ITTF near < 0.85m, mid 0.85..1.80m, far > 1.80m)
         dists = acc["dist_table_m"]
         if dists:
             n_d = len(dists)
@@ -1079,9 +1225,14 @@ def analyze_pose_and_racket_for_rallies(
         bh_pct = (100 - fh_pct) if fh_pct is not None else None
         avg_rec = round(float(np.mean(acc["recovery_secs"])), 2) if acc["recovery_secs"] else None
 
+        hd = hand_decisions[side]
         player_biomech[side] = {
-            "dominantHand": dominant_hand[side],
-            "dominantHandLabel": "左手持拍" if dominant_hand[side] == "left" else "右手持拍",
+            "dominantHand": hd["dominantHand"],
+            "dominantHandLabel": hd["dominantHandLabel"],
+            "dominantHandConfidence": hd["confidence"],
+            "dominantHandEvidence": hd["evidenceText"],
+            "jerseyColorHex": player_jerseys[side]["hex"],
+            "jerseyColorLabel": player_jerseys[side]["colorLabel"],
             "poseCoveragePct": cov_pct,
             "handDetectionPct": hand_pct,
             "racketBladeDetectPct": blade_pct,
@@ -1110,11 +1261,32 @@ def analyze_pose_and_racket_for_rallies(
             "avgRecoverySec": avg_rec,
         }
 
+    identity_summary = {
+        "bestOf": identity_info["bestOf"],
+        "swapCount": identity_info["swapCount"],
+        "sideSwapEvents": identity_info["sideSwapEvents"],
+        "playerJerseys": player_jerseys,
+        "jerseySeparability": identity_info["jerseySeparability"],
+        "hasScoreboardRules": identity_info["hasScoreboardRules"],
+        "anchor0IsPlayerA": identity_info["anchor0IsPlayerA"],
+        "alignmentMethod": identity_info["alignmentMethod"],
+        "rallyCourtSides": {
+            str(rid): {
+                "A": cmap["A"],
+                "B": cmap["B"],
+                "swapped": bool(rally_swapped_map.get(rid, False)),
+            }
+            for rid, cmap in player_court_side_map.items()
+        },
+        "slotToPlayer": {str(rid): smap for rid, smap in slot_to_player_map.items()},
+    }
+
     return {
         "enabled": True,
-        "engine": "RTMO-s (ONNX 17-Keypoint) + RTMDet-Nano-Hand + Racket Blade CV",
+        "engine": "RTMO-s (ONNX 17-Keypoint) + RTMDet-Nano-Hand + Jersey Re-ID + ITTF 換邊追蹤",
         "sampleFps": round(eff_fps, 1),
         "analyzedFrames": analyzed_frames,
         "poseTimeline": pose_timeline,
         "playerBiomechanics": player_biomech,
+        "identityTracking": identity_summary,
     }

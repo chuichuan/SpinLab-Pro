@@ -1,4 +1,4 @@
-name: Build Windows EXE (SpinLab Pro 3.1)
+name: Build Windows EXE (SpinLab Pro 3.2)
 
 on:
   push:
@@ -115,7 +115,7 @@ jobs:
         run: |
           Set-Content -Path "dist\SpinLabPro3\SpinLabPro3_BrowserAppMode.bat" -Value "@echo off`r`nstart `"`" `"%~dp0SpinLabPro3.exe`" --browser`r`n" -Encoding ASCII
           Set-Content -Path "dist\SpinLabPro3\SpinLabPro3_SafeMode_NoGPU.bat" -Value "@echo off`r`nstart `"`" `"%~dp0SpinLabPro3.exe`" --disable-gpu`r`n" -Encoding ASCII
-          Compress-Archive -Path "dist\SpinLabPro3\*" -DestinationPath "dist\SpinLabPro3-v3.1.1-Windows-x64-Portable.zip" -Force
+          Compress-Archive -Path "dist\SpinLabPro3\*" -DestinationPath "dist\SpinLabPro3-v3.2.0-Windows-x64-Portable.zip" -Force
 
       - name: Build Single-File Standalone Windows EXE
         run: pyinstaller --noconfirm --clean build/SpinLabPro2_single.spec
@@ -130,36 +130,36 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "Single-file EXE self-test failed with exit code $($proc.ExitCode)"
           }
-          Rename-Item -Path "dist\SpinLabPro3-Single.exe" -NewName "SpinLabPro3-v3.1.1-Windows-x64-Single.exe"
+          Rename-Item -Path "dist\SpinLabPro3-Single.exe" -NewName "SpinLabPro3-v3.2.0-Windows-x64-Single.exe"
 
       - name: Upload GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SpinLabPro3-v3.1.1-Windows-x64
+          name: SpinLabPro3-v3.2.0-Windows-x64
           path: |
-            dist/SpinLabPro3-v3.1.1-Windows-x64-Portable.zip
-            dist/SpinLabPro3-v3.1.1-Windows-x64-Single.exe
+            dist/SpinLabPro3-v3.2.0-Windows-x64-Portable.zip
+            dist/SpinLabPro3-v3.2.0-Windows-x64-Single.exe
           retention-days: 90
 
-      - name: Publish GitHub Release v3.1.1 with Windows EXE Downloads
+      - name: Publish GitHub Release v3.2.0 with Windows EXE Downloads
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v3.1.1"
+          $tag = "v3.2.0"
           $ErrorActionPreference = "Continue"
           gh release view $tag *> $null
           $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = "Stop"
           if ($exists) {
             gh release upload $tag `
-              "dist\SpinLabPro3-v3.1.1-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro3-v3.1.1-Windows-x64-Single.exe" `
+              "dist\SpinLabPro3-v3.2.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro3-v3.2.0-Windows-x64-Single.exe" `
               --clobber
           } else {
             gh release create $tag `
-              "dist\SpinLabPro3-v3.1.1-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro3-v3.1.1-Windows-x64-Single.exe" `
-              --title "SpinLab Pro 3.1.1 (Windows x64 — 解除 6 分鐘上限！支援 30–90+ 分鐘整場完整分析・長片高速分段切割與全場骨架)" `
+              "dist\SpinLabPro3-v3.2.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro3-v3.2.0-Windows-x64-Single.exe" `
+              --title "SpinLab Pro 3.2.0 (Windows x64 — ITTF 每局/決勝局5分換邊＋球衣 Re-ID 鎖定 AB・骨架自動判別左右手)" `
               --notes-file "build\RELEASE_NOTES.md"
           }

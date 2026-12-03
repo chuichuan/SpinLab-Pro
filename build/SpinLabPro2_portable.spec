@@ -21,6 +21,7 @@ hiddenimports = [
     "demo_generator",
     "video_cutter",
     "pose_racket_tracker",
+    "player_identity",
     "coaching_engine",
     "paths",
     "uvicorn.logging",

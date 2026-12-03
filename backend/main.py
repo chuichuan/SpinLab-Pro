@@ -62,7 +62,7 @@ WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
 PROJECTS_INDEX_FILE = ANALYSES_DIR / "projects_index.json"
 PROJECTS_LOCK = threading.Lock()
 
-app = FastAPI(title="SpinLab Pro 3.1.1 — AI 桌球整場完整實測・純球桌對決快看・骨架球軌與戰略教練系統", version="3.1.1")
+app = FastAPI(title="SpinLab Pro 3.2 — AI 桌球整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與戰略教練系統", version="3.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -424,7 +424,7 @@ async def notify_ui_ready(request: Request):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro 3.1.1 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 3.2 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
@@ -433,7 +433,7 @@ def health_check():
     ms = get_model_status()
     return {
         "status": "ok",
-        "version": "3.1.1",
+        "version": "3.2.0",
         "desktopFrozen": is_frozen(),
         "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
@@ -443,6 +443,8 @@ def health_check():
         "dataDir": str(CACHE_DIR),
         "engines": [
             "Unlimited Full-Match 30-90+ Min Broadcast & Club Analyzer",
+            "ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Pt) + Jersey Re-ID Player Identity Tracker",
+            "100% Auto Multi-Cue Skeleton/Racket/Impact Handedness Detector",
             "RapidOCR Broadcast Scoreboard Reader",
             "6-Signal Multi-Angle AI Replay Detector",
             "FFmpeg Fast-Seek 6-Angle Categorized Video Cutter & Pure-Duel Fast Review",

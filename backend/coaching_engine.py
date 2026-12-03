@@ -375,12 +375,31 @@ def generate_coaching_playbook(
     else:
         archetype = "全能綜合打法（建議累積更多回合強化畫像）"
 
+    dom_a = bio_a.get("dominantHand") if has_pose_a else None
+    dom_b = bio_b.get("dominantHand") if has_pose_b else None
+    if dom_a and dom_b:
+        if dom_a != dom_b:
+            matchup_label = f"{bio_a.get('dominantHandLabel')} vs {bio_b.get('dominantHandLabel')}（左右手斜線正反手對抗）"
+            matchup_tip = "左右手對陣時，雙方斜線會形成正手對反手對抗，發球優先鎖定對手反手短與中路追身（雙肘交界）最具威脅。"
+        elif dom_a == "left":
+            matchup_label = "雙左手對決（正手對正手／反手對反手斜線）"
+            matchup_tip = "雙左手對決中，反手斜線壓制後突變直線調對手正手大角最容易破局。"
+        else:
+            matchup_label = "雙右手對決（正手對正手／反手對反手斜線）"
+            matchup_tip = "雙右手對決中，反手相持建立優勢後突變直線調對手正手空檔最容易得分。"
+    else:
+        matchup_label = "由 RTMO-s 骨架自動識別"
+        matchup_tip = ""
+
     player_profile = {
         "playerA": p_a,
         "playerB": p_b,
         "archetype": archetype,
         "handednessA": bio_a.get("dominantHandLabel") if has_pose_a else "未啟用骨架偵測",
         "handednessB": bio_b.get("dominantHandLabel") if has_pose_b else "未啟用骨架偵測",
+        "handednessConfidenceA": bio_a.get("dominantHandConfidence") if has_pose_a else None,
+        "handednessConfidenceB": bio_b.get("dominantHandConfidence") if has_pose_b else None,
+        "handednessMatchup": matchup_label,
         "radar": [
             {"key": "serveAttack", "label": "發搶威脅", "score": s_score},
             {"key": "shortGame", "label": "台內控短", "score": short_score},
@@ -561,6 +580,7 @@ def generate_coaching_playbook(
             "title": "發球配球戰略",
             "recommendation": (
                 f"建議採用「70% 台內轉不轉短球控對手正手短／中路短 ＋ 30% 急長球偷襲 {underused_zone}」配比。"
+                + (f" {matchup_tip}" if matchup_tip else "")
                 + (
                     f" 本場發搶段勝率達 {serve_p['winPct']}%（表現優異），可維持短球為主、關鍵時刻偷長球的節奏。"
                     if (serve_p.get("winPct") or 0) >= 65

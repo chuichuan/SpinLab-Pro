@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpinLab Pro 3.1.1 — 整場無上限完整實測・純球桌對決快看・骨架球軌與分析記憶庫</title>
-  <meta name="description" content="整場 30-90+ 分鐘無上限一鍵完整分析：背景分析完成通知、只看正中球桌對決快看、RTMO-s 雙人骨架/手拍/25fps球軌、一鍵匯出匯入與 YouTube 網址自動記憶載入。" />
+  <title>SpinLab Pro 3.2 — 整場實測・ITTF 換邊＋球衣 Re-ID・骨架自動慣用手與純球桌快看</title>
+  <meta name="description" content="整場 30-90+ 分鐘無上限一鍵完整分析：ITTF 每局／決勝局 5 分換邊＋球衣 Re-ID 鎖定 AB 身分、骨架與球拍自動判別左右手（免手動選）、只看正中球桌對決快看與分析記憶庫。" />
   <script src="/static/vendor/tailwindcss.min.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
   <script src="/static/vendor/lucide.min.js"></script>
@@ -30,7 +30,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- Top Broadcast Studio Header (Clean v3.1.1 Full-Match Real-Analysis Only) -->
+  <!-- Top Broadcast Studio Header (Clean v3.2 Full-Match + ITTF Side-Swap + Auto Handedness) -->
   <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/92 backdrop-blur-md">
     <div class="max-w-[1480px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -39,13 +39,13 @@
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.1.1</h1>
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 3.2</h1>
             <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
               待命 · 貼上網址或上傳影片即整場分析
             </span>
           </div>
-          <p class="text-[11px] text-slate-400 truncate">整場無上限一鍵實測（完成通知）· 只看正中球桌對決快看 · 雙人骨架球軌 · 一鍵匯出/匯入與 YouTube 網址記憶</p>
+          <p class="text-[11px] text-slate-400 truncate">整場無上限實測 · ITTF 換邊＋球衣 Re-ID 鎖定 AB · 骨架自動判別左右手 · 只看正中球桌對決快看</p>
         </div>
       </div>
 
@@ -502,13 +502,10 @@
               </select>
             </div>
             <div>
-              <label for="select-style" class="block text-[11px] text-slate-400 mb-1">分析對象打法設定</label>
-              <select id="select-style" class="w-full rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 px-2.5 py-1.5 focus:outline-none focus:border-cyan-500">
-                <option value="lhs-inverted">左手橫拍兩面反膠 (如林昀儒/王楚欽)</option>
-                <option value="rhs-inverted">右手橫拍兩面反膠</option>
-                <option value="penhold">直拍橫打 (如 F. 勒布倫)</option>
-                <option value="rhs-pips">右手橫拍顆粒 / 削球</option>
-              </select>
+              <span class="block text-[11px] text-slate-400 mb-1">慣用手・球衣・換邊（骨架自動識別）</span>
+              <div id="auto-identity-panel" class="w-full rounded-lg bg-slate-950/90 border border-cyan-500/35 text-[11px] text-cyan-200 px-2.5 py-1.5 leading-snug">
+                待分析 · 免手動選左右手（自動套用每局／決勝局 5 分換邊）
+              </div>
             </div>
           </div>
 
@@ -699,11 +696,14 @@
         </div>
       </div>
 
-      <!-- TAB 1: 骨架與手拍球力學 (RTMO-s + Hand + Racket + Spin Physics + Contact Timing) -->
+      <!-- TAB 1: 骨架與手拍球力學 (RTMO-s + Hand + Racket + Jersey Re-ID + ITTF Side-Swap + Spin Physics) -->
       <div id="tab-biomechanics" class="tab-panel hidden p-4 space-y-4">
         <div id="biomech-status-bar" class="rounded-xl px-3.5 py-2.5 border border-cyan-500/30 bg-cyan-500/10 text-xs text-cyan-200 flex flex-wrap items-center justify-between gap-2">
-          <span>RTMO-s 17 關節點骨架 ＋ RTMDet-Nano-Hand 手部 ＋ 球拍面與揮拍弧線追蹤</span>
+          <span>RTMO-s 17 關節點骨架 ＋ RTMDet-Nano-Hand 手部 ＋ 球衣 Re-ID ＋ ITTF 換邊規則追蹤</span>
         </div>
+
+        <!-- v3.2 ITTF Side-Swap & Jersey Re-ID Identity Timeline -->
+        <div id="biomech-identity-bar" class="hidden rounded-xl px-3.5 py-2.5 border border-emerald-500/30 bg-slate-950/80 text-xs space-y-2"></div>
 
         <!-- Side-by-side Player A vs Player B Biomechanics -->
         <div id="biomech-players-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>

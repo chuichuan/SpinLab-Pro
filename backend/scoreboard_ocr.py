@@ -420,10 +420,10 @@ def read_scoreboard_frame(
     return result
 
 
-def _fuzzy_canonical_name(raw_names: List[str], hint: Optional[str]) -> str:
+def _fuzzy_canonical_name(raw_names: List[str], hint: Optional[str], default: str = "選手 A") -> str:
     cleaned = [n.strip() for n in raw_names if n and len(n.strip()) >= 2]
     if not cleaned:
-        return hint or "Player"
+        return hint or default
     counts = Counter(cleaned)
     top_name, top_cnt = counts.most_common(1)[0]
     if hint and len(hint) >= 2:
@@ -447,15 +447,15 @@ def stabilize_score_timeline(
     """
     if not observations:
         return {
-            "player_a": hint_player_a or "Player A",
-            "player_b": hint_player_b or "Player B",
+            "player_a": hint_player_a or "選手 A",
+            "player_b": hint_player_b or "選手 B",
             "timeline": [],
             "score_events": [],
             "games_summary": [],
         }
 
-    player_a = _fuzzy_canonical_name([o.get("player_a") or "" for o in observations], hint_player_a)
-    player_b = _fuzzy_canonical_name([o.get("player_b") or "" for o in observations], hint_player_b)
+    player_a = _fuzzy_canonical_name([o.get("player_a") or "" for o in observations], hint_player_a, default="選手 A")
+    player_b = _fuzzy_canonical_name([o.get("player_b") or "" for o in observations], hint_player_b, default="選手 B")
 
     # Extract valid numeric score readings
     valid_obs: List[Tuple[int, Tuple[int, int, int, int]]] = []

@@ -225,7 +225,7 @@ def run_self_test(gui_test: bool = False) -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 4.0.0 Frozen Self-Test ===")
+        log("=== SpinLab Pro 4.1.0 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -237,12 +237,13 @@ def run_self_test(gui_test: bool = False) -> int:
         if sys.platform == "win32" and is_frozen():
             assert qjs_path, "Bundled QuickJS (qjs.exe) not found in frozen PATH!"
 
-        # 2. Verify OpenCV + RapidOCR bundled ONNX models + v4.0 Hardware/Table/Stroke/Identity modules
+        # 2. Verify OpenCV + RapidOCR bundled ONNX models + v4.1 Hardware/Table/Stroke/Identity/LLM modules
         import cv2
         import numpy as np
         from analyzer import map_point_to_zone
         from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
         from hw_scheduler import compute_parallel_plan, detect_hardware_profile
+        from llm_copilot import _extract_json_from_text, estimate_cost_usd, mask_llm_config
         from main import AnalyzeVideoRequest, UI_READY_EVENT, UI_READY_INFO, YouTubeDownloadAnalyzeRequest
         from player_identity import (
             compute_ittf_rule_swap,
@@ -266,6 +267,14 @@ def run_self_test(gui_test: bool = False) -> int:
             map_clean_to_raw_time,
             map_raw_to_clean_time,
         )
+
+        # Verify Optional Ultra-Low-Token LLM Co-Pilot helpers (default OFF = 0 Token!)
+        assert _extract_json_from_text('```json\n{"ok": true, "hand": "right"}\n```')["hand"] == "right"
+        assert estimate_cost_usd("custom", "qwen2.5vl:7b", 5000, 1000, base_url="http://localhost:11434/v1") == 0.0
+        assert 0.0 < estimate_cost_usd("gemini", "gemini-2.5-flash", 2000, 500) < 0.002
+        masked_demo = mask_llm_config({"enabled": False, "provider": "gemini", "model": "gemini-2.5-flash", "apiKey": "AIzaSySecretKey123456"})
+        assert "SecretKey" not in masked_demo["apiKeyMasked"] and masked_demo["hasApiKey"] is True
+        log("Optional Ultra-Low-Token LLM Co-Pilot helpers & key masking verified.")
 
         # Verify Hardware Auto-Scheduler (CPU / CUDA / DirectML) & Multi-Thread Parallel Plan
         hw = detect_hardware_profile()
@@ -500,14 +509,15 @@ def run_self_test(gui_test: bool = False) -> int:
 
         log(f"yt-dlp version: {yt_dlp.version.__version__}")
 
-        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts, Project Memory & v4.0 /teach API
+        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts, Project Memory, /teach & /api/llm/config
         port = find_free_port(18765)
         server, _ = start_backend_thread(port)
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "4.0.0"
+        assert health.get("version") == "4.1.0"
         assert isinstance(health.get("hardware"), dict)
+        assert isinstance(health.get("llmCopilot"), dict)
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
@@ -516,9 +526,15 @@ def run_self_test(gui_test: bool = False) -> int:
             tm = json.loads(r.read().decode("utf-8"))
             assert "playerHandedness" in tm and "tablePriors" in tm
 
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/llm/config", timeout=5.0) as r:
+            lcfg = json.loads(r.read().decode("utf-8"))
+            assert lcfg.get("enabled") is False and "presets" in lcfg
+
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 4.0" in html, "Frontend HTML missing expected v4.0 title!"
+            assert "SpinLab Pro 4.1" in html, "Frontend HTML missing expected v4.1 title!"
+            assert "btn-open-llm-modal" in html and "llm-modal" in html
+            assert "btn-llm-calibrate-opening" in html and "btn-llm-review-rally" in html and "btn-llm-generate-dossier" in html
             assert "live-telemetry-panel" in html, "Frontend HTML missing right-side live telemetry panel!"
             assert "teach-ai-panel" in html, "Frontend HTML missing interactive Teach AI correction bar!"
             assert "btn-teach-flip-a" in html and "btn-teach-swap-sides" in html and "btn-teach-table-quad" in html
@@ -537,7 +553,7 @@ def run_self_test(gui_test: bool = False) -> int:
         # 8B. Round-trip test for /api/projects import -> /teach correction -> lookup -> export -> delete
         import_payload = json.dumps({
             "schema": "spinlab-pro-project",
-            "schemaVersion": "4.0",
+            "schemaVersion": "4.1",
             "project": {
                 "title": "SelfTest WTT Match",
                 "youtubeId": "ZZ99SelfTst",
@@ -606,7 +622,7 @@ def run_self_test(gui_test: bool = False) -> int:
         req_del = urllib.request.Request(f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst", method="DELETE")
         with urllib.request.urlopen(req_del, timeout=5.0) as r:
             assert json.loads(r.read().decode("utf-8")).get("ok") is True
-        log(f"Frontend, Offline Vendor JS, WTT Catalog ({cat['count']} matches), Project Memory & /teach API verified.")
+        log(f"Frontend, Offline Vendor JS, WTT Catalog ({cat['count']} matches), Project Memory, /teach & /api/llm/config verified.")
 
         # 9. Verify Windows WebView2 DLLs, EdgeChromium detection, & optional live GUI render check
         if sys.platform == "win32":
@@ -644,7 +660,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 UI_READY_INFO.clear()
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 test_win = webview.create_window(
-                    title="SpinLab Pro 4.0 GUI Render Smoke Test",
+                    title="SpinLab Pro 4.1 GUI Render Smoke Test",
                     url=f"http://127.0.0.1:{port}/",
                     width=1280,
                     height=800,
@@ -669,7 +685,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 4.0.0 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 4.1.0 SELF-TESTS PASSED! ===")
         if sys.platform == "win32" and gui_test:
             # Flush streams and exit cleanly before pythonnet/WinForms CLR finalizer teardown race (0xE0434352)
             try:
@@ -687,7 +703,7 @@ def run_self_test(gui_test: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 4.0 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 4.1 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
     parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
@@ -698,7 +714,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test(gui_test=args.gui_test)
 
-    _log_startup("=== SpinLab Pro 4.0.0 Desktop Startup ===")
+    _log_startup("=== SpinLab Pro 4.1.0 Desktop Startup ===")
     if args.disable_gpu:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
@@ -737,7 +753,7 @@ def main() -> int:
             used_webview = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 4.0 — 動態四點球桌＋每局多線並行・9 技動作即時戰況與互動教學",
+                title="SpinLab Pro 4.1 — 動態四點球桌・每局並行・9 技戰況・選配超省 Token 大模型複核",
                 url=url,
                 width=1480,
                 height=940,

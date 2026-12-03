@@ -12,7 +12,7 @@
     rally:      { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' },
     unmeasured: { label: '主機位段 (未測板數)', color: '#94a3b8', bg: 'rgba(148,163,184,0.20)' }
   };
-  const BASE_DOC_TITLE = 'SpinLab Pro 4.0 — 動態四點球桌・每局並行・9 技動作即時戰況與互動教學';
+  const BASE_DOC_TITLE = 'SpinLab Pro 4.1 — 動態四點球桌・每局並行・9 技即時戰況・選配超省 Token 大模型複核';
 
   const state = {
     mode: 'empty', // 'empty' | 'video' | 'youtube' | 'imported-novideo'
@@ -54,6 +54,13 @@
     tableNetLine: null,    // [[nt_x,nt_y],[nb_x,nb_y]]
     tableTimeline: [],     // [{t, quad, netLine, roi, confidence, palette}, ...]
     scoreboardRoi: { x: 0.03, y: 0.855, w: 0.28, h: 0.115 },
+
+    // Optional Ultra-Low-Token LLM Co-Pilot (default OFF = 0 Token!)
+    llmConfig: null,
+    llmDossier: null,
+    vlmCalibration: null,
+    rallyCollageCache: {}, // rallyId -> dataUrl
+    lastVlmReviewRallyKey: '',
 
     // Match & Perspective
     players: { A: '選手 A', B: '選手 B' },
@@ -246,6 +253,9 @@
     liveActBMetrics: $('live-act-b-metrics'),
     liveRallyTag: $('live-rally-tag'),
     liveRallyStrokeSeq: $('live-rally-stroke-seq'),
+    liveVlmRallyReview: $('live-vlm-rally-review'),
+    btnLlmReviewRally: $('btn-llm-review-rally'),
+    btnLlmCalibrateOpening: $('btn-llm-calibrate-opening'),
     teachMemorySummary: $('teach-memory-summary'),
     btnTeachTableQuad: $('btn-teach-table-quad'),
     btnTeachFlipA: $('btn-teach-flip-a'),
@@ -254,6 +264,35 @@
     lblTeachFlipB: $('lbl-teach-flip-b'),
     btnTeachSwapSides: $('btn-teach-swap-sides'),
     btnTeachNonTable: $('btn-teach-non-table'),
+
+    // Optional LLM Co-Pilot Header, Coach Dossier & Settings Modal
+    btnOpenLlmModal: $('btn-open-llm-modal'),
+    llmHeaderDot: $('llm-header-dot'),
+    llmHeaderLabel: $('llm-header-label'),
+    btnLlmGenerateDossier: $('btn-llm-generate-dossier'),
+    btnOpenLlmFromCoach: $('btn-open-llm-from-coach'),
+    llmDossierUsageBadge: $('llm-dossier-usage-badge'),
+    llmDossierBody: $('llm-dossier-body'),
+    llmModal: $('llm-modal'),
+    btnCloseLlmModal: $('btn-close-llm-modal'),
+    btnLlmCancel: $('btn-llm-cancel'),
+    btnLlmSave: $('btn-llm-save'),
+    btnLlmTest: $('btn-llm-test'),
+    llmToggleEnabled: $('llm-toggle-enabled'),
+    llmProviderSelect: $('llm-provider-select'),
+    llmModelSelect: $('llm-model-select'),
+    llmModelCustom: $('llm-model-custom'),
+    llmBaseUrlWrap: $('llm-baseurl-wrap'),
+    llmBaseUrlInput: $('llm-baseurl-input'),
+    llmApiKeyInput: $('llm-apikey-input'),
+    llmKeyStatus: $('llm-key-status'),
+    btnLlmClearKey: $('btn-llm-clear-key'),
+    llmAutoCalibrate: $('llm-auto-calibrate'),
+    llmUsageTokens: $('llm-usage-tokens'),
+    llmUsageCost: $('llm-usage-cost'),
+    llmUsageSaved: $('llm-usage-saved'),
+    btnLlmResetUsage: $('btn-llm-reset-usage'),
+    llmTestStatus: $('llm-test-status'),
 
     timeCurrent: $('time-current'),
     timeDuration: $('time-duration'),
@@ -1252,9 +1291,13 @@
     state.cleanCut = res.cleanCut || null;
     state.tacticalAnalytics = res.tacticalAnalytics || null;
     state.coachingPlaybook = res.coachingPlaybook || null;
+    state.llmDossier = res.llmDossier || null;
+    state.vlmCalibration = res.vlmCalibration || null;
     state.energySeries = res.energySeries || [];
     state.ballTracks = res.ballTracks || [];
     state.lastSeqRallyKey = '';
+    state.lastVlmReviewRallyKey = '';
+    renderLLMDossier();
 
     if (state.hardwarePlan && el.liveHwPlanBadge) {
       el.liveHwPlanBadge.textContent = `⚡ ${state.hardwarePlan.summary}`;
@@ -2524,6 +2567,13 @@
           return `${idx > 0 ? '<span class="text-slate-600">→</span>' : ''}<button type="button" class="btn-jump-time shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold transition cursor-pointer ${cls}" data-time="${s.t}" title="${escapeHtml(s.techniqueLabel)} (${s.stanceZone || ''} · 拍速 ${s.racketSpeedMs || 0}m/s)"><span>${s.player}</span><span class="px-1 rounded bg-slate-950/70">${escapeHtml(s.categoryZh || '?')}</span><span>${isFH ? '正' : '反'}</span></button>`;
         }).join('');
       }
+    }
+
+    // 7. Inline Optional VLM 6-Frame Rally Review Card
+    const vlmRevKey = rRef ? `${rRef.id}_${rRef.vlmReview?.reviewedAt || 0}` : 'none';
+    if (el.liveVlmRallyReview && vlmRevKey !== state.lastVlmReviewRallyKey) {
+      state.lastVlmReviewRallyKey = vlmRevKey;
+      renderLiveRallyVLMReview(rRef);
     }
   }
 
@@ -4799,13 +4849,424 @@
       else if (e.code === 'Escape') {
         if (state.editTarget) finishCalibUi();
         closeWttModal();
+        closeLLMModal();
       }
     });
     window.addEventListener('resize', () => { syncStageCanvasSizes(); renderCurrentFrame(); });
+
+    // Optional Ultra-Low-Token Cloud / Local LLM Co-Pilot Bindings (SpinLab Pro 4.1)
+    el.btnOpenLlmModal?.addEventListener('click', openLLMModal);
+    el.btnOpenLlmFromCoach?.addEventListener('click', openLLMModal);
+    el.btnCloseLlmModal?.addEventListener('click', closeLLMModal);
+    el.btnLlmCancel?.addEventListener('click', closeLLMModal);
+    el.llmModal?.addEventListener('click', (e) => { if (e.target === el.llmModal) closeLLMModal(); });
+    el.llmProviderSelect?.addEventListener('change', () => populateLLMModelsForProvider(el.llmProviderSelect.value, null));
+    el.llmModelSelect?.addEventListener('change', () => {
+      if (el.llmModelCustom && el.llmModelSelect.value) el.llmModelCustom.value = el.llmModelSelect.value;
+    });
+    el.btnLlmSave?.addEventListener('click', saveLLMConfigFromModal);
+    el.btnLlmTest?.addEventListener('click', testLLMConnectionFromModal);
+    el.btnLlmClearKey?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/llm/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clearApiKey: true })
+        });
+        const data = await res.json();
+        if (data.config) {
+          state.llmConfig = data.config;
+          if (el.llmApiKeyInput) el.llmApiKeyInput.value = '';
+          renderLLMHeaderAndModal();
+          showToast('已清除本機儲存的 API Key', 'info');
+        }
+      } catch (err) {
+        showToast(`清除 API Key 失敗：${err.message}`, 'warn');
+      }
+    });
+    el.btnLlmResetUsage?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/llm/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resetUsage: true })
+        });
+        const data = await res.json();
+        if (data.config) {
+          state.llmConfig = data.config;
+          renderLLMHeaderAndModal();
+          showToast('已歸零 Token 累計計數', 'info');
+        }
+      } catch (err) {
+        showToast(`歸零失敗：${err.message}`, 'warn');
+      }
+    });
+    el.btnLlmCalibrateOpening?.addEventListener('click', runLLMOpeningCalibration);
+    el.btnLlmReviewRally?.addEventListener('click', runLLMRallyReview);
+    el.btnLlmGenerateDossier?.addEventListener('click', runLLMTacticalDossier);
+    el.llmDossierBody?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-jump-rally-id]');
+      if (!btn) return;
+      const rid = Number(btn.dataset.jumpRallyId);
+      const r = state.rallies.find((x) => Number(x.id) === rid);
+      if (r) jumpToTime(r.start);
+    });
   }
 
   // ==========================================
-  // 16. INIT (Clean Real-Analysis Launch — SpinLab Pro 4.0)
+  // 15B. OPTIONAL ULTRA-LOW-TOKEN LLM CO-PILOT (SpinLab Pro 4.1)
+  // ==========================================
+  async function loadLLMConfig() {
+    try {
+      const r = await fetch('/api/llm/config');
+      if (!r.ok) return;
+      state.llmConfig = await r.json();
+      renderLLMHeaderAndModal();
+    } catch (_) {}
+  }
+
+  function populateLLMModelsForProvider(providerId, currentModel) {
+    const presets = state.llmConfig?.presets || [];
+    const p = presets.find((x) => x.id === providerId) || presets[0];
+    if (!p || !el.llmModelSelect) return;
+    el.llmModelSelect.innerHTML = (p.models || []).map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join('');
+    const pick = currentModel || p.defaultModel || '';
+    const hasOpt = (p.models || []).some((m) => m.id === pick);
+    if (hasOpt) el.llmModelSelect.value = pick;
+    if (el.llmModelCustom) el.llmModelCustom.value = pick;
+    if (el.llmBaseUrlInput && providerId === 'custom' && !el.llmBaseUrlInput.value) {
+      el.llmBaseUrlInput.value = p.defaultBaseUrl || 'http://localhost:11434/v1';
+    }
+  }
+
+  function renderLLMHeaderAndModal(skipFormInputs = false) {
+    const cfg = state.llmConfig;
+    if (!cfg) return;
+    if (el.btnOpenLlmModal && el.llmHeaderDot && el.llmHeaderLabel) {
+      if (cfg.enabled) {
+        const provShort = cfg.provider === 'gemini' ? 'Gemini' : cfg.provider === 'openai' ? 'OpenAI' : '本機/自訂';
+        const mShort = (cfg.model || '').replace('gemini-', '').replace('gpt-', '').slice(0, 14);
+        el.btnOpenLlmModal.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-600/25 hover:bg-violet-500/35 text-violet-200 border border-violet-400/60 transition cursor-pointer shadow-md shadow-violet-600/15';
+        el.llmHeaderDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0';
+        el.llmHeaderLabel.textContent = `🧠 大模型：${provShort} ${mShort}`;
+      } else {
+        el.btnOpenLlmModal.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/90 hover:bg-violet-500/20 text-slate-200 border border-slate-700 hover:border-violet-400/50 transition cursor-pointer';
+        el.llmHeaderDot.className = 'w-2 h-2 rounded-full bg-slate-500 shrink-0';
+        el.llmHeaderLabel.textContent = '🧠 大模型：關閉 (0 Token)';
+      }
+    }
+
+    if (!skipFormInputs) {
+      if (el.llmToggleEnabled) el.llmToggleEnabled.checked = !!cfg.enabled;
+      if (el.llmProviderSelect) el.llmProviderSelect.value = cfg.provider || 'gemini';
+      populateLLMModelsForProvider(cfg.provider || 'gemini', cfg.model);
+      if (el.llmBaseUrlInput) el.llmBaseUrlInput.value = cfg.baseUrl || (cfg.provider === 'custom' ? 'http://localhost:11434/v1' : '');
+      if (el.llmAutoCalibrate) el.llmAutoCalibrate.checked = !!cfg.autoCalibrate;
+    }
+    if (el.llmKeyStatus) {
+      el.llmKeyStatus.textContent = cfg.hasApiKey
+        ? `已儲存：${cfg.apiKeyMasked}`
+        : (cfg.provider === 'custom' ? '本機 Ollama 免 Key' : '尚未設定');
+      el.llmKeyStatus.className = cfg.hasApiKey ? 'text-[10px] font-mono text-emerald-300' : 'text-[10px] font-mono text-slate-400';
+    }
+    const u = cfg.usage || {};
+    const totalToks = Number(u.totalTokens || 0);
+    if (el.llmUsageTokens) el.llmUsageTokens.textContent = `${u.totalCalls || 0} 次 · ${totalToks.toLocaleString()} tok`;
+    if (el.llmUsageCost) {
+      el.llmUsageCost.textContent = cfg.isLocalFree
+        ? 'NT$0.00（本機免費）'
+        : `NT$${Number(u.estimatedNtd || 0).toFixed(2)} ($${Number(u.estimatedUsd || 0).toFixed(4)})`;
+    }
+    if (el.llmUsageSaved) {
+      const avgPerCall = (u.totalCalls || 0) > 0 ? totalToks / u.totalCalls : 2500;
+      const pct = Math.max(0, Math.min(99.9, (1 - avgPerCall / 972000) * 100));
+      el.llmUsageSaved.textContent = `單次省 ${pct.toFixed(1)}% Token`;
+    }
+  }
+
+  function openLLMModal() {
+    if (!el.llmModal) return;
+    if (el.llmTestStatus) el.llmTestStatus.classList.add('hidden');
+    if (el.llmApiKeyInput) el.llmApiKeyInput.value = '';
+    renderLLMHeaderAndModal(false);
+    el.llmModal.classList.remove('hidden');
+    if (!state.llmConfig) loadLLMConfig();
+  }
+
+  function closeLLMModal() {
+    el.llmModal?.classList.add('hidden');
+  }
+
+  function collectLLMFormPayload() {
+    return {
+      enabled: !!el.llmToggleEnabled?.checked,
+      provider: el.llmProviderSelect?.value || 'gemini',
+      model: (el.llmModelCustom?.value || el.llmModelSelect?.value || '').trim(),
+      baseUrl: (el.llmBaseUrlInput?.value || '').trim(),
+      apiKey: (el.llmApiKeyInput?.value || '').trim() || undefined,
+      autoCalibrate: !!el.llmAutoCalibrate?.checked
+    };
+  }
+
+  async function saveLLMConfigFromModal() {
+    const payload = collectLLMFormPayload();
+    try {
+      const resp = await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '儲存設定失敗');
+      state.llmConfig = data.config;
+      if (el.llmApiKeyInput) el.llmApiKeyInput.value = '';
+      renderLLMHeaderAndModal(false);
+      closeLLMModal();
+      showToast(
+        data.config.enabled
+          ? `🧠 已啟用選配大模型（${data.config.provider} / ${data.config.model}）`
+          : '已關閉雲端大模型（回到 0 Token 純本機離線模式）',
+        'success'
+      );
+    } catch (err) {
+      showToast(`設定儲存失敗：${err.message}`, 'warn');
+    }
+  }
+
+  async function testLLMConnectionFromModal() {
+    if (!el.llmTestStatus) return;
+    const payload = collectLLMFormPayload();
+    el.llmTestStatus.className = 'rounded-lg px-3 py-2 text-xs font-medium bg-cyan-500/15 border border-cyan-500/40 text-cyan-200';
+    el.llmTestStatus.textContent = '🔌 正在發送 ~20 Token 測試連線...';
+    el.llmTestStatus.classList.remove('hidden');
+    try {
+      const resp = await fetch('/api/llm/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '連線測試失敗');
+      el.llmTestStatus.className = 'rounded-lg px-3 py-2 text-xs font-medium bg-emerald-500/15 border border-emerald-500/45 text-emerald-200';
+      el.llmTestStatus.textContent = `✅ 連線成功！延遲 ${data.latencyMs}ms · 消耗 ${data.usage?.totalTokens || 0} Token（約 NT$${Number(data.usage?.estimatedNtd || 0).toFixed(4)}）`;
+      // Refresh usage counters ONLY without resetting unsaved form fields!
+      try {
+        const r = await fetch('/api/llm/config');
+        if (r.ok) {
+          state.llmConfig = await r.json();
+          renderLLMHeaderAndModal(true);
+        }
+      } catch (_) {}
+    } catch (err) {
+      el.llmTestStatus.className = 'rounded-lg px-3 py-2 text-xs font-medium bg-rose-500/15 border border-rose-500/45 text-rose-200';
+      el.llmTestStatus.textContent = `❌ 連線失敗：${err.message}`;
+    }
+  }
+
+  function ensureLLMReadyOrPrompt() {
+    if (!state.llmConfig?.enabled) {
+      showToast('大模型目前為關閉（0 Token 離線模式）。已為您開啟設定視窗，開啟開關並填入 API Key（或本機 Ollama）即可使用！', 'info');
+      openLLMModal();
+      return false;
+    }
+    if (!state.projectId) {
+      showToast('請先分析或載入一場比賽專案，再使用大模型複核。', 'warn');
+      return false;
+    }
+    return true;
+  }
+
+  async function runLLMOpeningCalibration() {
+    if (!ensureLLMReadyOrPrompt()) return;
+    const btn = el.btnLlmCalibrateOpening;
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.textContent = '🧠 1圖校準中...'; }
+    try {
+      const rawT = Number(state.currentTime || 0);
+      const resp = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}/llm/calibrate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timestampSec: rawT > 0.5 ? rawT : null, applyToProject: true, rememberHandedness: true })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '1 圖開局校準失敗');
+      if (data.llmConfig) { state.llmConfig = data.llmConfig; renderLLMHeaderAndModal(true); }
+      if (data.teachingMemory) { state.teachingMemory = data.teachingMemory; updateTeachingMemorySummaryUI(); }
+      if (data.result) {
+        const keepTime = state.currentTime;
+        applyAnalysisResult(data.result, { autoPureDuel: false, preserveTime: true });
+        state.currentTime = keepTime;
+        renderCurrentFrame();
+      }
+      const cal = data.calibration || {};
+      const u = data.usage || {};
+      showToast(
+        `🧠 1 圖校準完成！${cal.playerAName || 'A'}(${cal.playerAHand === 'left' ? '左手' : '右手'}) vs ${cal.playerBName || 'B'}(${cal.playerBHand === 'left' ? '左手' : '右手'}) · 僅耗 ${u.totalTokens || 0} Token (NT$${Number(u.estimatedNtd || 0).toFixed(3)}，省 ${u.savedPctVsRawVideo || 99.8}%)`,
+        'success'
+      );
+    } catch (err) {
+      showToast(`1 圖校準失敗：${err.message}`, 'warn');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+  }
+
+  function renderLiveRallyVLMReview(rally) {
+    if (!el.liveVlmRallyReview) return;
+    const rev = rally?.vlmReview;
+    if (!rev) {
+      el.liveVlmRallyReview.classList.add('hidden');
+      el.liveVlmRallyReview.innerHTML = '';
+      return;
+    }
+    const collageUrl = state.rallyCollageCache[rally.id] || '';
+    const u = rev.usage || {};
+    const strokesHtml = (rev.strokes || []).map((s, idx) => (
+      `${idx > 0 ? '<span class="text-slate-500">→</span>' : ''}<span class="px-1.5 py-0.5 rounded bg-slate-900/90 border border-violet-500/35 text-violet-100 text-[10px]"><b>${escapeHtml(s.player || '')}</b> ${escapeHtml(s.techniqueLabel || s.categoryZh || '')}</span>`
+    )).join(' ');
+    const winLabel = rev.winner === 'A'
+      ? `${shortPlayerName(state.players.A)} 得分`
+      : rev.winner === 'B'
+        ? `${shortPlayerName(state.players.B)} 得分`
+        : '勝方待確認';
+    el.liveVlmRallyReview.innerHTML = `
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <span class="font-bold text-violet-200">🎬 大模型 6 格複核 · 發球：${escapeHtml(rev.serveType || '--')} · 結果：${escapeHtml(winLabel)}</span>
+        <span class="text-[10px] font-mono text-emerald-300">${u.totalTokens || 0} tok · NT$${Number(u.estimatedNtd || 0).toFixed(3)}</span>
+      </div>
+      ${collageUrl ? `<img src="${collageUrl}" alt="6格回合拼圖" class="w-full rounded border border-violet-500/35 mt-1" />` : ''}
+      ${strokesHtml ? `<div class="flex flex-wrap items-center gap-1 pt-0.5">${strokesHtml}</div>` : ''}
+      ${rev.pointReason ? `<div class="text-slate-200"><b>判讀：</b>${escapeHtml(rev.pointReason)}</div>` : ''}
+      ${rev.rallySummaryZh ? `<div class="text-slate-300">${escapeHtml(rev.rallySummaryZh)}</div>` : ''}
+      ${rev.tacticalTip ? `<div class="text-amber-300"><b>💡 教練建議：</b>${escapeHtml(rev.tacticalTip)}</div>` : ''}
+    `;
+    el.liveVlmRallyReview.classList.remove('hidden');
+  }
+
+  async function runLLMRallyReview() {
+    if (!ensureLLMReadyOrPrompt()) return;
+    const rawT = Number(state.currentTime || 0);
+    const active = state.rallies.find((r) => rawT >= r.start - 0.8 && rawT <= r.end + 0.8) || state.rallies[0];
+    if (!active) {
+      showToast('找不到可複核的回合，請先點選任一實戰回合。', 'warn');
+      return;
+    }
+    const btn = el.btnLlmReviewRally;
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.textContent = '🎬 拼圖複核中...'; }
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}/llm/review-rally`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rallyId: active.id, applyCorrection: true })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '6 格回合複核失敗');
+      if (data.llmConfig) { state.llmConfig = data.llmConfig; renderLLMHeaderAndModal(true); }
+      if (data.collageDataUrl) state.rallyCollageCache[active.id] = data.collageDataUrl;
+      if (data.result) {
+        const keepTime = state.currentTime;
+        applyAnalysisResult(data.result, { autoPureDuel: false, preserveTime: true });
+        state.currentTime = keepTime;
+        renderCurrentFrame();
+      }
+      const updatedRally = state.rallies.find((r) => Number(r.id) === Number(active.id)) || active;
+      state.lastVlmReviewRallyKey = '';
+      renderLiveRallyVLMReview(updatedRally);
+      const u = data.usage || {};
+      showToast(
+        `🎬 回合 #${active.id} 6 格拼圖複核完成！僅耗 ${u.totalTokens || 0} Token (NT$${Number(u.estimatedNtd || 0).toFixed(3)})`,
+        'success'
+      );
+    } catch (err) {
+      showToast(`6 格複核失敗：${err.message}`, 'warn');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+  }
+
+  function renderLLMDossier() {
+    if (!el.llmDossierBody) return;
+    const d = state.llmDossier;
+    if (!d) {
+      if (el.llmDossierUsageBadge) el.llmDossierUsageBadge.classList.add('hidden');
+      el.llmDossierBody.innerHTML = '<div class="text-xs text-slate-400">點擊「✨ 產生大模型深度總評」，即可根據本場 SpinLab Pro 實測三段數據、短長球、9 大技術動作與關鍵回合，產出專屬賽後總評、對手弱點與下一場致勝劇本（0 影片上傳，僅 ~3K 純文字 Token）。</div>';
+      return;
+    }
+    const u = d.usage || {};
+    if (el.llmDossierUsageBadge) {
+      el.llmDossierUsageBadge.textContent = `${d.model || d.provider || 'LLM'} · ${u.totalTokens || 0} tok · NT$${Number(u.estimatedNtd || 0).toFixed(3)} (省 ${u.savedPctVsRawVideo || 99.6}%)`;
+      el.llmDossierUsageBadge.classList.remove('hidden');
+    }
+    const renderProfile = (prof, accentCls) => {
+      if (!prof || (!prof.strengths?.length && !prof.vulnerabilities?.length)) return '';
+      const sList = (prof.strengths || []).map((x) => `<li class="text-emerald-200">+ ${escapeHtml(x)}</li>`).join('');
+      const vList = (prof.vulnerabilities || []).map((x) => `<li class="text-rose-200">− ${escapeHtml(x)}</li>`).join('');
+      return `
+        <div class="rounded-lg bg-slate-950/85 border ${accentCls} p-3 space-y-1.5">
+          <div class="font-bold text-white text-xs">${escapeHtml(prof.name || '')}</div>
+          ${sList ? `<ul class="space-y-0.5 text-[11px]">${sList}</ul>` : ''}
+          ${vList ? `<ul class="space-y-0.5 text-[11px] pt-1 border-t border-slate-800">${vList}</ul>` : ''}
+        </div>`;
+    };
+    const tpHtml = (d.keyTurningPoints || []).map((tp) => {
+      const chips = (tp.rallyIds || []).map((rid) => `<button type="button" data-jump-rally-id="${rid}" class="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-500/40 text-[10px] font-mono cursor-pointer">#${rid}</button>`).join(' ');
+      return `<div class="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 text-[11px] space-y-1"><div class="flex items-center justify-between gap-2"><span class="font-bold text-amber-300">${escapeHtml(tp.title || '')}</span><span class="flex gap-1">${chips}</span></div><p class="text-slate-300">${escapeHtml(tp.analysis || '')}</p></div>`;
+    }).join('');
+    const planHtml = (d.nextMatchGameplan || []).map((g) => (
+      `<div class="rounded-lg bg-emerald-950/25 border border-emerald-500/30 p-2.5 text-[11px] space-y-1"><div class="font-bold text-emerald-300">${escapeHtml(g.phase || '')}</div><div class="text-white font-medium">${escapeHtml(g.action || '')}</div><div class="text-slate-400">${escapeHtml(g.why || '')}</div></div>`
+    )).join('');
+    const drillsHtml = (d.trainingDrills || []).map((dr) => (
+      `<div class="rounded-lg bg-cyan-950/25 border border-cyan-500/30 p-2.5 text-[11px] space-y-0.5"><div class="font-bold text-cyan-300">${escapeHtml(dr.name || '')}</div><div class="text-slate-200">${escapeHtml(dr.setup || '')}</div><div class="text-slate-400">目標：${escapeHtml(dr.goal || '')}</div></div>`
+    )).join('');
+
+    el.llmDossierBody.innerHTML = `
+      <div class="space-y-3">
+        <div class="rounded-lg bg-violet-500/15 border border-violet-400/40 p-3 space-y-1">
+          <div class="text-sm font-extrabold text-violet-100">「${escapeHtml(d.headline || '國家隊總教練深度總評')}」</div>
+          <p class="text-xs text-slate-200 leading-relaxed">${escapeHtml(d.executiveSummary || '')}</p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          ${renderProfile(d.playerAProfile, 'border-cyan-500/35')}
+          ${renderProfile(d.playerBProfile, 'border-amber-500/35')}
+        </div>
+        ${tpHtml ? `<div class="space-y-1.5"><div class="text-[11px] font-bold text-amber-300">⚡ 關鍵轉折點（點擊編號跳轉回放）</div><div class="grid grid-cols-1 md:grid-cols-2 gap-2">${tpHtml}</div></div>` : ''}
+        ${planHtml ? `<div class="space-y-1.5"><div class="text-[11px] font-bold text-emerald-300">🎯 下一場必勝戰術劇本（${escapeHtml(d.focusName || '')}視角）</div><div class="grid grid-cols-1 md:grid-cols-3 gap-2">${planHtml}</div></div>` : ''}
+        ${drillsHtml ? `<div class="space-y-1.5"><div class="text-[11px] font-bold text-cyan-300">🏋️ 針對性多球訓練課表</div><div class="grid grid-cols-1 md:grid-cols-2 gap-2">${drillsHtml}</div></div>` : ''}
+      </div>
+    `;
+  }
+
+  async function runLLMTacticalDossier() {
+    if (!ensureLLMReadyOrPrompt()) return;
+    const btn = el.btnLlmGenerateDossier;
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.textContent = '✨ 總教練深度撰寫中...'; }
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(state.projectId)}/llm/coach-dossier`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focusPlayer: state.perspective || 'A' })
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '總教練深度總評失敗');
+      if (data.llmConfig) { state.llmConfig = data.llmConfig; renderLLMHeaderAndModal(); }
+      state.llmDossier = data.dossier || null;
+      renderLLMDossier();
+      const u = data.usage || {};
+      showToast(
+        `🧠 國家隊總教練深度總評完成！純文字僅耗 ${u.totalTokens || 0} Token (NT$${Number(u.estimatedNtd || 0).toFixed(3)}，省 ${u.savedPctVsRawVideo || 99.6}%)`,
+        'success'
+      );
+    } catch (err) {
+      showToast(`總教練深度總評失敗：${err.message}`, 'warn');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+  }
+
+  // ==========================================
+  // 16. INIT (Clean Real-Analysis Launch — SpinLab Pro 4.1)
   // ==========================================
   window.addEventListener('DOMContentLoaded', async () => {
     if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -4817,6 +5278,7 @@
     switchStageVisibility('empty');
     updateOverlayTrackStatusPill();
     renderAllAnalytics();
+    try { await loadLLMConfig(); } catch (_) {}
     try { await loadHealthAndTeachingMemory(); } catch (_) {}
     try { await loadWttCatalog(); } catch (_) {}
     try { await loadSavedProjects(); } catch (_) {}

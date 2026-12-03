@@ -1,4 +1,4 @@
-name: Build Windows EXE (SpinLab Pro 4.0)
+name: Build Windows EXE (SpinLab Pro 4.1)
 
 on:
   push:
@@ -115,7 +115,7 @@ jobs:
         run: |
           Set-Content -Path "dist\SpinLabPro4\SpinLabPro4_BrowserAppMode.bat" -Value "@echo off`r`nstart `"`" `"%~dp0SpinLabPro4.exe`" --browser`r`n" -Encoding ASCII
           Set-Content -Path "dist\SpinLabPro4\SpinLabPro4_SafeMode_NoGPU.bat" -Value "@echo off`r`nstart `"`" `"%~dp0SpinLabPro4.exe`" --disable-gpu`r`n" -Encoding ASCII
-          Compress-Archive -Path "dist\SpinLabPro4\*" -DestinationPath "dist\SpinLabPro4-v4.0.0-Windows-x64-Portable.zip" -Force
+          Compress-Archive -Path "dist\SpinLabPro4\*" -DestinationPath "dist\SpinLabPro4-v4.1.0-Windows-x64-Portable.zip" -Force
 
       - name: Build Single-File Standalone Windows EXE
         run: pyinstaller --noconfirm --clean build/SpinLabPro2_single.spec
@@ -130,36 +130,36 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "Single-file EXE self-test failed with exit code $($proc.ExitCode)"
           }
-          Rename-Item -Path "dist\SpinLabPro4-Single.exe" -NewName "SpinLabPro4-v4.0.0-Windows-x64-Single.exe"
+          Rename-Item -Path "dist\SpinLabPro4-Single.exe" -NewName "SpinLabPro4-v4.1.0-Windows-x64-Single.exe"
 
       - name: Upload GitHub Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SpinLabPro4-v4.0.0-Windows-x64
+          name: SpinLabPro4-v4.1.0-Windows-x64
           path: |
-            dist/SpinLabPro4-v4.0.0-Windows-x64-Portable.zip
-            dist/SpinLabPro4-v4.0.0-Windows-x64-Single.exe
+            dist/SpinLabPro4-v4.1.0-Windows-x64-Portable.zip
+            dist/SpinLabPro4-v4.1.0-Windows-x64-Single.exe
           retention-days: 90
 
-      - name: Publish GitHub Release v4.0.0 with Windows EXE Downloads
+      - name: Publish GitHub Release v4.1.0 with Windows EXE Downloads
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "v4.0.0"
+          $tag = "v4.1.0"
           $ErrorActionPreference = "Continue"
           gh release view $tag *> $null
           $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = "Stop"
           if ($exists) {
             gh release upload $tag `
-              "dist\SpinLabPro4-v4.0.0-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro4-v4.0.0-Windows-x64-Single.exe" `
+              "dist\SpinLabPro4-v4.1.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro4-v4.1.0-Windows-x64-Single.exe" `
               --clobber
           } else {
             gh release create $tag `
-              "dist\SpinLabPro4-v4.0.0-Windows-x64-Portable.zip" `
-              "dist\SpinLabPro4-v4.0.0-Windows-x64-Single.exe" `
-              --title "SpinLab Pro 4.0.0 (Windows x64 — 動態四點球桌鎖定・先切後每局並行・9 技動作即時戰況・互動教 AI 修正)" `
+              "dist\SpinLabPro4-v4.1.0-Windows-x64-Portable.zip" `
+              "dist\SpinLabPro4-v4.1.0-Windows-x64-Single.exe" `
+              --title "SpinLab Pro 4.1.0 (Windows x64 — 選配超省 Token 雲端／本機大模型複核與總教練・預設關閉 0 Token)" `
               --notes-file "build\RELEASE_NOTES.md"
           }

@@ -39,6 +39,15 @@ from analyzer import (
 from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
 from demo_generator import ensure_wtt_demo_video
 from hw_scheduler import detect_hardware_profile
+from llm_copilot import (
+    llm_generate_tactical_dossier,
+    load_llm_config,
+    mask_llm_config,
+    save_llm_config,
+    test_llm_connection,
+    vlm_calibrate_match_opening,
+    vlm_review_rally_collage,
+)
 from paths import get_bundle_dir, get_data_dir, is_frozen, setup_bundled_binaries
 from player_identity import (
     load_teaching_memory,
@@ -78,7 +87,7 @@ WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
 PROJECTS_INDEX_FILE = ANALYSES_DIR / "projects_index.json"
 PROJECTS_LOCK = threading.Lock()
 
-app = FastAPI(title="SpinLab Pro 4.0 — AI 桌球動態球桌鎖定・每局多線並行・9 技動作即時戰況與互動教學系統", version="4.0.0")
+app = FastAPI(title="SpinLab Pro 4.1 — AI 桌球動態四點球桌・每局並行・9 技即時戰況・選配超省 Token 大模型複核", version="4.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -416,6 +425,32 @@ class TeachActionRequest(BaseModel):
     remember: bool = True
 
 
+class LLMConfigUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    provider: Optional[str] = None  # "gemini" | "openai" | "custom"
+    model: Optional[str] = None
+    apiKey: Optional[str] = None
+    baseUrl: Optional[str] = None
+    autoCalibrate: Optional[bool] = None
+    clearApiKey: bool = False
+    resetUsage: bool = False
+
+
+class LLMCalibrateRequest(BaseModel):
+    timestampSec: Optional[float] = None
+    applyToProject: bool = True
+    rememberHandedness: bool = True
+
+
+class LLMRallyReviewRequest(BaseModel):
+    rallyId: int
+    applyCorrection: bool = False
+
+
+class LLMDossierRequest(BaseModel):
+    focusPlayer: str = "A"
+
+
 class LiveScanStartRequest(BaseModel):
     duration: float = 300.0
     playerAHint: str = "Player A"
@@ -454,7 +489,7 @@ async def notify_ui_ready(request: Request):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro 4.0 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 4.1 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
@@ -463,9 +498,10 @@ def health_check():
     ms = get_model_status()
     hw = detect_hardware_profile()
     mem = load_teaching_memory(CACHE_DIR)
+    llm_masked = mask_llm_config(load_llm_config(CACHE_DIR))
     return {
         "status": "ok",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "desktopFrozen": is_frozen(),
         "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
@@ -473,6 +509,13 @@ def health_check():
         "poseModelReady": ms["poseModelReady"],
         "handModelReady": ms["handModelReady"],
         "hardware": hw,
+        "llmCopilot": {
+            "enabled": llm_masked["enabled"],
+            "ready": llm_masked["ready"],
+            "provider": llm_masked["provider"],
+            "model": llm_masked["model"],
+            "usage": llm_masked["usage"],
+        },
         "teachingMemoryCount": {
             "players": len(mem.get("playerHandedness") or {}),
             "tables": len(mem.get("tablePriors") or {}),
@@ -487,7 +530,7 @@ def health_check():
             "9-Technique Skeleton+Physics FH/BH Stroke Classifier (發/擰/撕/拉/殺/切/削/挑/防)",
             "ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Pt) + Jersey Re-ID Player Identity",
             "Interactive User AI Teaching & Persistent Memory (4-Corner Table, Handedness, Side-Swap, Non-Table)",
-            "Real-Time Right-Side Live Tactical Telemetry Panel & AI Coaching Playbook",
+            "Optional Ultra-Low-Token Cloud / Local Ollama VLM & LLM Hybrid Co-Pilot (Default OFF = 0 Token)",
         ],
     }
 
@@ -495,6 +538,37 @@ def health_check():
 @app.get("/api/teaching-memory")
 def api_get_teaching_memory():
     return load_teaching_memory(CACHE_DIR)
+
+
+@app.get("/api/llm/config")
+def api_get_llm_config():
+    return mask_llm_config(load_llm_config(CACHE_DIR))
+
+
+@app.post("/api/llm/config")
+def api_update_llm_config(req: LLMConfigUpdateRequest):
+    saved = save_llm_config(CACHE_DIR, req.model_dump())
+    return {"ok": True, "config": mask_llm_config(saved)}
+
+
+@app.post("/api/llm/test")
+def api_test_llm(req: Optional[LLMConfigUpdateRequest] = None):
+    cfg = load_llm_config(CACHE_DIR)
+    if req is not None:
+        patch = req.model_dump()
+        if patch.get("provider"):
+            cfg["provider"] = str(patch["provider"]).strip().lower()
+        if patch.get("model"):
+            cfg["model"] = str(patch["model"]).strip()
+        if patch.get("baseUrl") is not None:
+            cfg["baseUrl"] = str(patch["baseUrl"]).strip().rstrip("/")
+        ak = str(patch.get("apiKey") or "").strip()
+        if ak and "•" not in ak and "****" not in ak:
+            cfg["apiKey"] = ak
+    try:
+        return test_llm_connection(cfg, CACHE_DIR)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/wtt/catalog")
@@ -640,6 +714,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             res["videoName"] = meta["title"]
             res["streamUrl"] = f"/api/videos/yt/{vid}/stream"
             res["downloadedMp4"] = True
+            _maybe_auto_vlm_calibrate(res, meta["video_path"], progress_cb=lambda p, m: _update_job(jid, p, m))
             _save_project_record(
                 res,
                 project_id=pid,
@@ -920,6 +995,7 @@ def api_analyze_video(req: AnalyzeVideoRequest):
             res["videoId"] = req.videoId
             res["streamUrl"] = f"/api/videos/upload/{req.videoId}/stream"
             res["downloadedMp4"] = True
+            _maybe_auto_vlm_calibrate(res, str(path), progress_cb=lambda p, m: _update_job(jid, p, m))
             _save_project_record(
                 res,
                 project_id=f"up_{req.videoId}",
@@ -1309,6 +1385,267 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
         "action": action,
         "message": message,
         "teachingMemory": load_teaching_memory(CACHE_DIR),
+        "project": _enrich_project_entry(updated),
+        "result": res,
+    }
+
+
+def _apply_vlm_calibration_to_result(
+    res: Dict[str, Any],
+    cal: Dict[str, Any],
+    *,
+    remember_handedness: bool = True,
+) -> None:
+    """Apply 1-frame VLM opening calibration (official names, handedness, sides) onto a project result."""
+    players = res.setdefault("players", {"A": "選手 A", "B": "選手 B"})
+    for side_k, cal_k in (("A", "playerAName"), ("B", "playerBName")):
+        nm = str(cal.get(cal_k) or "").strip()
+        if nm and nm not in ("選手 A", "選手 B", "Player A", "Player B"):
+            players[side_k] = nm
+
+    pose_res = res.setdefault("poseTracking", {"enabled": True, "poseTimeline": [], "playerBiomechanics": {}})
+    p_bio = pose_res.setdefault("playerBiomechanics", {})
+
+    for side_k, h_key, r_key, j_key in (
+        ("A", "playerAHand", "playerAHandReason", "playerAJersey"),
+        ("B", "playerBHand", "playerBHandReason", "playerBJersey"),
+    ):
+        hand = cal.get(h_key)
+        if hand in ("left", "right"):
+            pb = p_bio.setdefault(side_k, {})
+            zh_hand = "左手持拍" if hand == "left" else "右手持拍"
+            pb["dominantHand"] = hand
+            pb["dominantHandLabel"] = zh_hand
+            pb["dominantHandConfidence"] = max(0.95, float(cal.get("confidence") or 0.95))
+            pb["dominantHandSource"] = "vlm_verified"
+            reason = str(cal.get(r_key) or "").strip()
+            pb["dominantHandEvidence"] = f"🧠 大模型開局 1 圖校準確認：{reason or zh_hand}"
+            if cal.get(j_key):
+                pb["jerseyColorLabel"] = str(cal[j_key])
+
+            wr_idx = KP_L_WRIST if hand == "left" else KP_R_WRIST
+            for pf in (pose_res.get("poseTimeline") or []):
+                pd = (pf.get("players") or {}).get(side_k)
+                if pd:
+                    pd["domHand"] = hand
+                    pd["domHandConf"] = pb["dominantHandConfidence"]
+                    kpts = pd.get("kpts")
+                    if isinstance(kpts, list) and len(kpts) > wr_idx:
+                        pd["playWrist"] = [kpts[wr_idx][0], kpts[wr_idx][1]]
+
+            if remember_handedness:
+                save_handedness_teaching(CACHE_DIR, players.get(side_k) or f"選手 {side_k}", hand)
+
+    # Check if VLM-detected leftPlayer at calibrated timestamp contradicts courtSides -> flip that game if needed
+    vlm_left = cal.get("leftPlayer")
+    orient = res.get("tableOrientation") or "horizontal_wtt"
+    if vlm_left in ("A", "B") and orient == "horizontal_wtt":
+        t_cal = float(cal.get("timestampSec") or 0.0)
+        rallies = res.get("rallies") or []
+        ref_rally = None
+        for r in rallies:
+            if float(r.get("start", 0.0)) - 1.5 <= t_cal <= float(r.get("end", 0.0)) + 1.5:
+                ref_rally = r
+                break
+        if ref_rally is None and rallies:
+            ref_rally = rallies[0]
+        if ref_rally is not None:
+            cur_cs = ref_rally.get("courtSides") or {"A": "left", "B": "right"}
+            cur_left = "A" if cur_cs.get("A") == "left" else "B"
+            if cur_left != vlm_left:
+                # Flip every rally in the same game (or entire match if G1 baseline was inverted!)
+                flip_all = int(ref_rally.get("gameNum") or 1) == 1
+                id_track = pose_res.setdefault("identityTracking", {})
+                slot_map_all = id_track.setdefault("slotToPlayer", {})
+                court_map_all = id_track.setdefault("rallyCourtSides", {})
+                flipped_rids = set()
+                for r in rallies:
+                    if not flip_all and int(r.get("gameNum") or 1) != int(ref_rally.get("gameNum") or 1):
+                        continue
+                    rid = int(r["id"])
+                    flipped_rids.add(rid)
+                    rk = str(rid)
+                    cs0 = r.get("courtSides") or {"A": "left", "B": "right"}
+                    new_cs = {
+                        "A": "right" if cs0.get("A") == "left" else "left",
+                        "B": "left" if cs0.get("A") == "left" else "right",
+                    }
+                    r["courtSides"] = new_cs
+                    r["sidesSwapped"] = not bool(r.get("sidesSwapped", False))
+                    court_map_all[rk] = {"A": new_cs["A"], "B": new_cs["B"], "swapped": r["sidesSwapped"]}
+                    cur_sm = slot_map_all.get(rk, {"slot0": "A", "slot1": "B"})
+                    slot_map_all[rk] = {"slot0": cur_sm.get("slot1", "B"), "slot1": cur_sm.get("slot0", "A")}
+                for pf in (pose_res.get("poseTimeline") or []):
+                    if int(pf.get("rallyId") or -1) in flipped_rids:
+                        pls = pf.get("players") or {}
+                        pa, pb = pls.get("A"), pls.get("B")
+                        new_pls: Dict[str, Any] = {}
+                        if pb is not None:
+                            new_pls["A"] = pb
+                        if pa is not None:
+                            new_pls["B"] = pa
+                        pf["players"] = new_pls
+
+    res["vlmCalibration"] = cal
+    _recompute_zones_and_analytics(res)
+
+
+def _maybe_auto_vlm_calibrate(res: Dict[str, Any], video_path: str, progress_cb=None) -> None:
+    """If user explicitly enabled LLM Co-Pilot + autoCalibrate, run 1-frame opening calibration (~1.5K tokens)."""
+    try:
+        cfg = load_llm_config(CACHE_DIR)
+        if not cfg.get("enabled") or not cfg.get("autoCalibrate"):
+            return
+        if cfg.get("provider") in ("gemini", "openai") and not str(cfg.get("apiKey") or "").strip():
+            return
+        if progress_cb:
+            progress_cb(97, "🧠 選配大模型：送出 1 張開局截圖（~1,500 Token）精準校準選手左右手與站位...")
+        out = vlm_calibrate_match_opening(cfg, CACHE_DIR, video_path, res)
+        _apply_vlm_calibration_to_result(res, out["calibration"], remember_handedness=True)
+    except Exception as exc:
+        # Optional cloud co-pilot must NEVER fail local CV analysis
+        res["vlmAutoCalibrateWarning"] = str(exc)[:220]
+
+
+@app.post("/api/projects/{project_id}/llm/calibrate")
+def api_project_llm_calibrate(project_id: str, req: Optional[LLMCalibrateRequest] = None):
+    """Mode 1: 1-Frame Opening Visual Calibration (~1,200-1,800 tokens, saves 99.8% vs raw video!)."""
+    cfg = load_llm_config(CACHE_DIR)
+    if not cfg.get("enabled"):
+        raise HTTPException(status_code=400, detail="請先在右上角「🧠 大模型複核」開啟選配大模型並設定 API Key")
+    entry, res = _load_project_by_id(project_id)
+    vpath, _ = _find_local_video_for_project(entry)
+    if vpath is None and entry["projectId"] == "demo_wtt" and WTT_DEMO_MP4.exists():
+        vpath = WTT_DEMO_MP4
+    if vpath is None or not vpath.exists():
+        raise HTTPException(status_code=400, detail="此專案尚未有本機 HD 影片檔（請先下載 HD 影片或上傳影片再擷取 1 幀校準）")
+
+    r = req or LLMCalibrateRequest()
+    try:
+        out = vlm_calibrate_match_opening(cfg, CACHE_DIR, str(vpath), res, timestamp_sec=r.timestampSec)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    cal = out["calibration"]
+    if r.applyToProject:
+        _apply_vlm_calibration_to_result(res, cal, remember_handedness=r.rememberHandedness)
+    else:
+        res["vlmCalibration"] = cal
+
+    updated = _save_project_record(
+        res,
+        project_id=entry["projectId"],
+        source_type=entry.get("sourceType") or "upload",
+        title=res.get("videoName") or entry.get("title"),
+        youtube_id=entry.get("youtubeId"),
+        youtube_url=entry.get("youtubeUrl"),
+        video_id=entry.get("videoId"),
+        source_path=str(vpath),
+    )
+    return {
+        "ok": True,
+        "calibration": cal,
+        "usage": out["usage"],
+        "llmConfig": mask_llm_config(load_llm_config(CACHE_DIR)),
+        "teachingMemory": load_teaching_memory(CACHE_DIR),
+        "project": _enrich_project_entry(updated),
+        "result": res,
+    }
+
+
+@app.post("/api/projects/{project_id}/llm/review-rally")
+def api_project_llm_review_rally(project_id: str, req: LLMRallyReviewRequest):
+    """Mode 2: 6-Frame 3x2 Single-Rally Collage Review (~1,800-2,600 tokens, counts as 1 single image!)."""
+    cfg = load_llm_config(CACHE_DIR)
+    if not cfg.get("enabled"):
+        raise HTTPException(status_code=400, detail="請先在右上角「🧠 大模型複核」開啟選配大模型並設定 API Key")
+    entry, res = _load_project_by_id(project_id)
+    vpath, _ = _find_local_video_for_project(entry)
+    if vpath is None and entry["projectId"] == "demo_wtt" and WTT_DEMO_MP4.exists():
+        vpath = WTT_DEMO_MP4
+    if vpath is None or not vpath.exists():
+        raise HTTPException(status_code=400, detail="此專案尚未有本機 HD 影片檔，無法擷取 6 格回合拼圖")
+
+    target_rally = None
+    for rl in (res.get("rallies") or []):
+        if int(rl.get("id") or -1) == int(req.rallyId):
+            target_rally = rl
+            break
+    if target_rally is None:
+        raise HTTPException(status_code=404, detail=f"找不到回合 #{req.rallyId}")
+
+    try:
+        out = vlm_review_rally_collage(cfg, CACHE_DIR, str(vpath), target_rally, res)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    rev = out["review"]
+    target_rally["vlmReview"] = rev
+    if req.applyCorrection:
+        if rev.get("server") in ("A", "B"):
+            target_rally["server"] = rev["server"]
+        if rev.get("winner") == "A":
+            target_rally["outcome"] = "win"
+        elif rev.get("winner") == "B":
+            target_rally["outcome"] = "loss"
+        if rev.get("pointReason"):
+            target_rally["note"] = f"🧠 {rev['pointReason']}"
+        _recompute_zones_and_analytics(res)
+
+    updated = _save_project_record(
+        res,
+        project_id=entry["projectId"],
+        source_type=entry.get("sourceType") or "upload",
+        title=res.get("videoName") or entry.get("title"),
+        youtube_id=entry.get("youtubeId"),
+        youtube_url=entry.get("youtubeUrl"),
+        video_id=entry.get("videoId"),
+        source_path=str(vpath),
+    )
+    return {
+        "ok": True,
+        "review": rev,
+        "collageDataUrl": out["collageDataUrl"],
+        "usage": out["usage"],
+        "llmConfig": mask_llm_config(load_llm_config(CACHE_DIR)),
+        "project": _enrich_project_entry(updated),
+        "result": res,
+    }
+
+
+@app.post("/api/projects/{project_id}/llm/coach-dossier")
+def api_project_llm_coach_dossier(project_id: str, req: Optional[LLMDossierRequest] = None):
+    """Mode 3: Pure-Text National Head Coach Tactical Dossier (ZERO images, ~2,500-4,200 tokens!)."""
+    cfg = load_llm_config(CACHE_DIR)
+    if not cfg.get("enabled"):
+        raise HTTPException(status_code=400, detail="請先在右上角「🧠 大模型複核」開啟選配大模型並設定 API Key")
+    entry, res = _load_project_by_id(project_id)
+    vpath, _ = _find_local_video_for_project(entry)
+    focus = ((req.focusPlayer if req else "A") or "A").upper()
+    if focus not in ("A", "B"):
+        focus = "A"
+
+    try:
+        out = llm_generate_tactical_dossier(cfg, CACHE_DIR, res, focus_player=focus)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    res["llmDossier"] = out["dossier"]
+    updated = _save_project_record(
+        res,
+        project_id=entry["projectId"],
+        source_type=entry.get("sourceType") or "upload",
+        title=res.get("videoName") or entry.get("title"),
+        youtube_id=entry.get("youtubeId"),
+        youtube_url=entry.get("youtubeUrl"),
+        video_id=entry.get("videoId"),
+        source_path=str(vpath) if vpath else None,
+    )
+    return {
+        "ok": True,
+        "dossier": out["dossier"],
+        "usage": out["usage"],
+        "llmConfig": mask_llm_config(load_llm_config(CACHE_DIR)),
         "project": _enrich_project_entry(updated),
         "result": res,
     }

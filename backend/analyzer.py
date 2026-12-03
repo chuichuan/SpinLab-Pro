@@ -45,6 +45,13 @@ from replay_detector import (
     compute_optical_flow_kinematics,
     extract_frame_signature,
 )
+from custom_models import predict_ball_onnx
+from player_identity import (
+    detect_match_format,
+    lookup_table_prior,
+    lookup_taught_handedness,
+    resolve_match_servers,
+)
 from scoreboard_ocr import (
     auto_locate_scoreboard_roi,
     detect_replay_banner_ocr,
@@ -55,6 +62,7 @@ from scoreboard_ocr import (
 from table_tracker import (
     default_net_from_quad,
     detect_table_quad_in_frame,
+    is_closeup_person_frame,
     point_in_table_air_corridor,
     quad_to_roi,
     quad_to_table_uv,
@@ -803,10 +811,13 @@ def _track_ball_high_fps_for_rallies(
             buf_t: List[float] = []
             buf_small: List[np.ndarray] = []
             buf_quads: List[List[List[float]]] = []
+            buf_table_ok: List[bool] = []
             rally_quad_samples: List[Dict[str, Any]] = []
 
             cur_f = f_start
             kept_idx = 0
+            no_table_streak = 0
+            cur_table_visible = True
             while cur_f <= f_end:
                 if (cur_f - f_start) % stride != 0:
                     if not cap.grab():
@@ -820,6 +831,15 @@ def _track_ball_high_fps_for_rallies(
                 ang = _angle_at_time(ft)
                 if ang != "transition_wipe" and (not rally_has_main or ang != "closeup_break"):
                     small = cv2.resize(fr, (proc_w, proc_h), interpolation=cv2.INTER_AREA)
+                    # HARD CLOSEUP GATE (v5.0): If this frame is a player-only portrait / non-table shot,
+                    # NEVER track balls or hallucinate table quads on it!
+                    cu_gate = is_closeup_person_frame(small)
+                    if cu_gate["isCloseup"]:
+                        no_table_streak += 1
+                        cur_table_visible = False
+                        cur_f += 1
+                        continue
+
                     # Track dynamic 4-corner table quad + center net every 5 kept frames (~5fps inside rally!)
                     if kept_idx % 5 == 0:
                         t_det = detect_table_quad_in_frame(
@@ -831,6 +851,8 @@ def _track_ball_high_fps_for_rallies(
                         )
                         if t_det is not None and t_det["confidence"] >= 0.48:
                             last_quad = t_det["quad"]
+                            no_table_streak = 0
+                            cur_table_visible = True
                             rally_quad_samples.append(
                                 {
                                     "t": ft,
@@ -841,15 +863,20 @@ def _track_ball_high_fps_for_rallies(
                                     "palette": t_det["palette"],
                                 }
                             )
+                        else:
+                            no_table_streak += 1
+                            if no_table_streak >= 2:
+                                cur_table_visible = False
                     buf_t.append(ft)
                     buf_small.append(small)
                     buf_quads.append(last_quad)
+                    buf_table_ok.append(cur_table_visible)
                     kept_idx += 1
                 cur_f += 1
 
             if rally_quad_samples:
                 g_table_tl.extend(rally_quad_samples)
-            elif buf_t:
+            elif buf_t and any(buf_table_ok):
                 g_table_tl.append(
                     {
                         "t": buf_t[0],
@@ -862,9 +889,10 @@ def _track_ball_high_fps_for_rallies(
                 )
 
             n_frames = len(buf_t)
-            if n_frames < 4:
-                rally["trackingQuality"] = "motion_fallback"
-                rally["dataSource"] = "motion_fallback"
+            # If the table was NEVER visibly confirmed across the entire rally segment -> 0 fake balls!
+            if n_frames < 4 or (not rally_quad_samples and not any(buf_table_ok)):
+                rally["trackingQuality"] = "non_table_gated" if not rally_quad_samples else "motion_fallback"
+                rally["dataSource"] = "non_table_gated" if not rally_quad_samples else "motion_fallback"
                 continue
 
             # Dynamic union bounding box covering the tracked table across this rally (handles camera zoom/pan!)
@@ -893,13 +921,32 @@ def _track_ball_high_fps_for_rallies(
 
             buf_bgr = [fr[sy0:sy1, sx0:sx1] for fr in buf_small]
             buf_gray = [cv2.cvtColor(cr, cv2.COLOR_BGR2GRAY) for cr in buf_bgr]
-            del buf_small
 
-            # 1. Extract bright compact moving blobs strictly inside dynamic Table Air Corridor!
+            # 1. Extract bright compact moving blobs strictly inside dynamic Table Air Corridor (ONLY when table is visible!)
             frame_cands: List[List[Dict[str, float]]] = [[] for _ in range(n_frames)]
             max_blob_area = 320 if proc_w >= 800 else 210
             max_blob_dim = 34 if proc_w >= 800 else 24
             for i in range(1, n_frames - 1):
+                if not buf_table_ok[i]:
+                    continue
+
+                # Auto-drop-in custom trained 3-frame TrackNet / YOLO ball detector if installed!
+                onnx_ball = predict_ball_onnx(buf_small[i - 1], buf_small[i], buf_small[i + 1])
+                if onnx_ball is not None:
+                    if onnx_ball.get("found") and point_in_table_air_corridor(
+                        float(onnx_ball["x"]), float(onnx_ball["y"]), buf_quads[i], orientation
+                    ):
+                        frame_cands[i].append(
+                            {
+                                "x": float(onnx_ball["x"]),
+                                "y": float(onnx_ball["y"]),
+                                "score": float(onnx_ball["confidence"]) * 120.0,
+                                "area": 18.0,
+                                "bright": 240.0,
+                            }
+                        )
+                    continue
+
                 g_cur = buf_gray[i]
                 d3 = np.minimum(cv2.absdiff(g_cur, buf_gray[i - 1]), cv2.absdiff(g_cur, buf_gray[i + 1]))
                 if 2 <= i < n_frames - 2:
@@ -1974,6 +2021,27 @@ def analyze_video_file(
             elif tside in ("right", "far", "R"):
                 b["receiverPlayer"] = smap.get("slot1", "B")
 
+    # Phase 5C (SpinLab 5.0): Singles/Doubles Auto-Detection + ITTF Serve-Rotation State Machine
+    avg_court_players = float(pose_result.get("avgCourtPlayers") or 0.0)
+    match_fmt_info = detect_match_format(
+        title=Path(video_path).stem,
+        player_a=score_data["player_a"],
+        player_b=score_data["player_b"],
+        avg_court_players=avg_court_players,
+    )
+    id_trk_5c = pose_result.get("identityTracking") or {}
+    slot_map_int = {
+        int(k): v
+        for k, v in (id_trk_5c.get("slotToPlayer") or {}).items()
+        if str(k).isdigit()
+    }
+    serve_rot = resolve_match_servers(
+        rallies=rallies,
+        match_format=match_fmt_info["matchFormat"],
+        slot_to_player=slot_map_int,
+        toss_evidence_by_rally=pose_result.get("tossEvidenceByRally") or {},
+    )
+
     # Phase 6: Pro Tactical Analytics + AI Strategic & Playstyle Coaching Playbook
     if progress_cb:
         progress_cb(94, "正在彙整 9 技戰術統計、落點矩陣與 AI 戰略教練室建議...")
@@ -2007,16 +2075,20 @@ def analyze_video_file(
             if clean_cut
             else ""
         )
+        fmt_zh = "雙打 4 人" if match_fmt_info["matchFormat"] == "doubles" else "單打"
         progress_cb(
             100,
-            f"✅ 分析完成！識別 {len(rallies)} 回合、{len(stroke_events)} 次球路技術動作、{len(bounce_events)} 次著台落點（{short_total} 短 / {long_total} 長）{cut_msg}。",
+            f"✅ 分析完成（{fmt_zh}）！識別 {len(rallies)} 回合、{len(stroke_events)} 次球路技術動作、{len(bounce_events)} 次著台落點（{short_total} 短 / {long_total} 長）{cut_msg}。",
         )
 
     return {
         "analysisMode": "hd_broadcast_ai",
-        "analysisLabel": "SpinLab 4.0 動態四點球桌 + 物理連續球軌 + 並行每局骨架與 9 技動作分析",
+        "analysisLabel": "SpinLab 5.0 特寫防誤判球桌閘門 + 雙打4人/ITTF發球輪轉 + AI自訓飛輪 + 9技動作分析",
         "dataProvenance": data_provenance,
         "tableOrientation": resolved_orientation,
+        "matchFormat": match_fmt_info["matchFormat"],
+        "matchFormatInfo": match_fmt_info,
+        "serveRotation": serve_rot,
         "duration": eff_total_dur,
         "resolution": [width, height],
         "analyzedRange": [round(eff_start, 1), round(eff_end, 1)],

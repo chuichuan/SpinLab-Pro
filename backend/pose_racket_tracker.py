@@ -306,9 +306,16 @@ def _assign_players(
     table_roi: Dict[str, float],
     orientation: str,
     table_quad: Optional[List[List[float]]] = None,
-) -> Dict[str, Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]]:
-    """Filter spectators/umpires/ball-kids and assign the two active table tennis players to A (slot0) and B (slot1)."""
-    result: Dict[str, Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]] = {"A": None, "B": None}
+) -> Dict[str, Any]:
+    """Filter spectators/umpires/ball-kids/closeups and assign active players (Singles A/B + Doubles A2/B2)."""
+    result: Dict[str, Any] = {
+        "A": None,
+        "B": None,
+        "A2": None,
+        "B2": None,
+        "isCloseup": False,
+        "courtPlayerCount": 0,
+    }
     if len(boxes) == 0:
         return result
 
@@ -323,6 +330,7 @@ def _assign_players(
     cand_a: List[Tuple[float, int]] = []
     cand_b: List[Tuple[float, int]] = []
     fallback_cands: List[Tuple[float, int, float, float]] = []
+    giant_person_seen = False
 
     for i in range(len(boxes)):
         x1, y1, x2, y2, det_sc = boxes[i]
@@ -330,6 +338,10 @@ def _assign_players(
         bh = max(1.0, y2 - y1)
         cx = 0.5 * (x1 + x2)
         cy = 0.5 * (y1 + y2)
+
+        # Detect zoomed-in closeup portrait filling most of the screen height/width
+        if bh >= frame_h * 0.72 and bw >= frame_w * 0.34 and float(det_sc) >= 0.35:
+            giant_person_seen = True
 
         # Reject tiny distant audience figures or upper crowd stands
         if bh < frame_h * 0.075 or bw < frame_w * 0.018:
@@ -345,22 +357,18 @@ def _assign_players(
 
         if orientation == "horizontal_wtt":
             # Explicitly reject the Umpire seated directly behind the center net above the table!
-            # (e.g. WTT Macao center umpire at cx ≈ tcx, y2 <= ty0 + th*0.20)
             if abs(cx - tcx) < tw * 0.34 and y2 <= (ty0 + th * 0.25):
                 continue
-            # Active players stand flanking the left and right ends of the tracked table
             vert_dist = abs(cy - tcy) / max(1.0, frame_h)
             if vert_dist > 0.38:
                 continue
             horiz_dist = abs(cx - tcx) / max(1.0, frame_w)
             if horiz_dist > 0.50:
                 continue
-            # Also reject someone far above the table near top barriers
             if y2 < ty0 - th * 0.15:
                 continue
             fb_score = float(det_sc) * 2.0 + (bh / frame_h) * 1.6
             fallback_cands.append((fb_score, i, cx, cy))
-            # Ideal player stands just outside each end of the table (~0.55*tw to 1.4*tw from center)
             ideal_dx = max(0.18, eff_roi["w"] * 0.85)
             rank = float(det_sc) * 2.2 + (bh / frame_h) * 1.4 - abs(horiz_dist - ideal_dx) * 1.6 - vert_dist * 1.4
             if cx < tcx:
@@ -368,7 +376,7 @@ def _assign_players(
             else:
                 cand_b.append((rank, i))
         else:
-            # Vertical club view: Player A = Near (bottom half), Player B = Far (top half)
+            # Vertical club view: Side A = Near (bottom half), Side B = Far (top half)
             fb_score = float(det_sc) * 2.0 + (bh / frame_h) * 1.6
             fallback_cands.append((fb_score, i, cx, cy))
             horiz_dist = abs(cx - tcx) / max(1.0, frame_w)
@@ -380,25 +388,42 @@ def _assign_players(
             else:
                 cand_b.append((rank, i))
 
+    # Hard Closeup Rejection: a single giant portrait without opposite-side opponent = closeup!
+    if giant_person_seen and (len(cand_a) == 0 or len(cand_b) == 0):
+        result["isCloseup"] = True
+        return result
+
     if cand_a:
         cand_a.sort(key=lambda x: x[0], reverse=True)
         idx = cand_a[0][1]
         result["A"] = (boxes[idx], kpts[idx], scores[idx])
+        if len(cand_a) >= 2:
+            idx2 = cand_a[1][1]
+            # Require distinct partner bbox center (avoid duplicate overlapping detections)
+            c1 = 0.5 * (boxes[idx][0] + boxes[idx][2])
+            c2 = 0.5 * (boxes[idx2][0] + boxes[idx2][2])
+            if abs(c1 - c2) >= frame_w * 0.035 or abs(boxes[idx][1] - boxes[idx2][1]) >= frame_h * 0.05:
+                result["A2"] = (boxes[idx2], kpts[idx2], scores[idx2])
     if cand_b:
         cand_b.sort(key=lambda x: x[0], reverse=True)
         idx = cand_b[0][1]
         result["B"] = (boxes[idx], kpts[idx], scores[idx])
+        if len(cand_b) >= 2:
+            idx2 = cand_b[1][1]
+            c1 = 0.5 * (boxes[idx][0] + boxes[idx][2])
+            c2 = 0.5 * (boxes[idx2][0] + boxes[idx2][2])
+            if abs(c1 - c2) >= frame_w * 0.035 or abs(boxes[idx][1] - boxes[idx2][1]) >= frame_h * 0.05:
+                result["B2"] = (boxes[idx2], kpts[idx2], scores[idx2])
 
     # Fallback: if table-ROI-gated assignment missed everyone (e.g. uncalibrated ROI / oblique club camera),
-    # assign the 1-2 most prominent foreground players so real skeletons always render!
-    if result["A"] is None and result["B"] is None and fallback_cands:
+    # assign the 1-2 most prominent foreground players (never on giant closeups!)
+    if result["A"] is None and result["B"] is None and fallback_cands and not giant_person_seen:
         fallback_cands.sort(key=lambda x: x[0], reverse=True)
         top = fallback_cands[:2]
         if len(top) == 1:
             idx = top[0][1]
             result["A"] = (boxes[idx], kpts[idx], scores[idx])
         else:
-            # Split by X (horizontal) or Y (vertical: bottom=A, top=B)
             if orientation == "horizontal_wtt":
                 top.sort(key=lambda x: x[2])
                 result["A"] = (boxes[top[0][1]], kpts[top[0][1]], scores[top[0][1]])
@@ -408,6 +433,7 @@ def _assign_players(
                 result["A"] = (boxes[top[0][1]], kpts[top[0][1]], scores[top[0][1]])
                 result["B"] = (boxes[top[1][1]], kpts[top[1][1]], scores[top[1][1]])
 
+    result["courtPlayerCount"] = sum(1 for k in ("A", "B", "A2", "B2") if result[k] is not None)
     return result
 
 
@@ -694,6 +720,9 @@ def analyze_pose_and_racket_for_rallies(
                 "slot1_bgrs": [],
                 "slot0_early_motion": 0.0,
                 "slot1_early_motion": 0.0,
+                "slot0_toss": 0.0,
+                "slot1_toss": 0.0,
+                "court_counts": [],
             }
             ema_kpts: Dict[str, Optional[np.ndarray]] = {"slot0": None, "slot1": None}
             ema_alpha = 0.62
@@ -741,6 +770,12 @@ def analyze_pose_and_racket_for_rallies(
                 assigned_raw = _assign_players(
                     boxes, kpts, scs, w, h, cur_roi, orientation, table_quad=cur_quad
                 )
+                # Hard Closeup Guard: NEVER draw court skeletons on zoomed-in player/face closeups!
+                if assigned_raw.get("isCloseup"):
+                    prev_gray = cur_gray
+                    f_no += 1
+                    continue
+                local_slot_stats[rid]["court_counts"].append(int(assigned_raw.get("courtPlayerCount", 0)))
                 slot_entries = {"slot0": assigned_raw["A"], "slot1": assigned_raw["B"]}
 
                 frame_slots: Dict[str, Any] = {}
@@ -769,10 +804,6 @@ def analyze_pose_and_racket_for_rallies(
                             local_slot_stats[rid][f"{slot_k}_bgrs"].append(app["bgr"])
 
                     # Visibility-normalized unbiased hand cues (v4.0):
-                    #   - Track per-hand visibility frames (`wristVis`)
-                    #   - Measure HORIZONTAL toward-table speed AFTER rally serve toss (`t > rs_orig + 0.85s`)
-                    #     so vertical ball tosses by the off-hand NEVER pollute dominant-hand scoring!
-                    #   - Measure forward racket extension relative to torso shoulder!
                     hand_motion = {"left": 0.0, "right": 0.0}
                     fast_swing = {"left": 0.0, "right": 0.0}
                     wrist_vis = {
@@ -811,8 +842,12 @@ def analyze_pose_and_racket_for_rallies(
                             if pw is not None:
                                 mv = float(np.linalg.norm(cur_w - pw))
                                 if mv < w * 0.16:
-                                    if t_sec <= rs_orig + 1.15:
+                                    if t_sec <= rs_orig + 1.25:
                                         local_slot_stats[rid][f"{slot_k}_early_motion"] += mv
+                                        # ITTF Serve Toss Detector: sharp vertical upward wrist motion before opening strike!
+                                        up_dy = float(pw[1] - cur_w[1]) / max(1.0, float(h))
+                                        if up_dy >= 0.015 and abs(float(cur_w[0] - pw[0])) / max(1.0, float(w)) <= 0.045:
+                                            local_slot_stats[rid][f"{slot_k}_toss"] += up_dy
                                     if 0.04 <= dt_slot <= 0.65:
                                         dx_n = float(cur_w[0] - pw[0]) / max(1.0, float(w))
                                         dy_n = float(cur_w[1] - pw[1]) / max(1.0, float(h))
@@ -967,7 +1002,38 @@ def analyze_pose_and_racket_for_rallies(
                     }
 
                 if frame_slots:
-                    local_frames.append({"t": t_sec, "rallyId": rid, "curRoi": cur_roi, "slots": frame_slots})
+                    frame_partners: Dict[str, Any] = {}
+                    for pk, slot_pk in (("A2", "slot0_p2"), ("B2", "slot1_p2")):
+                        p_entry = assigned_raw.get(pk)
+                        if p_entry is not None:
+                            p_box, p_kp_xy, p_kp_sc = p_entry
+                            p_norm_kpts = [
+                                [
+                                    round(float(np.clip(p_kp_xy[j][0] / w, 0.0, 1.0)), 4),
+                                    round(float(np.clip(p_kp_xy[j][1] / h, 0.0, 1.0)), 4),
+                                    round(float(np.clip(p_kp_sc[j], 0.0, 1.0)), 2),
+                                ]
+                                for j in range(17)
+                            ]
+                            frame_partners[slot_pk] = {
+                                "bbox": [
+                                    round(float(np.clip(p_box[0] / w, 0.0, 1.0)), 4),
+                                    round(float(np.clip(p_box[1] / h, 0.0, 1.0)), 4),
+                                    round(float(np.clip(p_box[2] / w, 0.0, 1.0)), 4),
+                                    round(float(np.clip(p_box[3] / h, 0.0, 1.0)), 4),
+                                ],
+                                "kpts": p_norm_kpts,
+                                "isDoublesPartner": True,
+                            }
+                    local_frames.append(
+                        {
+                            "t": t_sec,
+                            "rallyId": rid,
+                            "curRoi": cur_roi,
+                            "slots": frame_slots,
+                            "partners": frame_partners,
+                        }
+                    )
 
                 prev_gray = cur_gray
                 f_no += 1
@@ -1032,6 +1098,7 @@ def analyze_pose_and_racket_for_rallies(
     for fd in raw_frames_slots:
         rid = fd["rallyId"]
         smap = slot_to_player_map.get(rid, {"slot0": "A", "slot1": "B"})
+        cmap = player_court_side_map.get(rid, {"A": "left", "B": "right"})
         mapped_players: Dict[str, Any] = {}
         for slot_k, pdata in fd["slots"].items():
             p_id = smap.get(slot_k, "A" if slot_k == "slot0" else "B")
@@ -1039,6 +1106,13 @@ def analyze_pose_and_racket_for_rallies(
             if pdata.get("hasAnyHandBox"):
                 hand_detected_frames[p_id] += 1
             mapped_players[p_id] = pdata
+        mapped_partners: Dict[str, Any] = {}
+        for slot_pk, prt in (fd.get("partners") or {}).items():
+            base_slot = "slot0" if slot_pk == "slot0_p2" else "slot1"
+            p_id = smap.get(base_slot, "A" if base_slot == "slot0" else "B")
+            prt_out = dict(prt)
+            prt_out["courtSide"] = cmap.get(p_id, "left" if p_id == "A" else "right")
+            mapped_partners[f"{p_id}2"] = prt_out
         raw_frames_data.append(
             {
                 "t": fd["t"],
@@ -1046,6 +1120,7 @@ def analyze_pose_and_racket_for_rallies(
                 "curRoi": fd.get("curRoi") or table_roi,
                 "sidesSwapped": bool(rally_swapped_map.get(rid, False)),
                 "players": mapped_players,
+                "partners": mapped_partners,
             }
         )
 
@@ -1468,6 +1543,9 @@ def analyze_pose_and_racket_for_rallies(
                 "activeStroke": active_stroke_out,
             }
 
+        for p2_key, p2_val in (fd.get("partners") or {}).items():
+            out_players[p2_key] = p2_val
+
         pose_timeline.append(
             {
                 "t": t_sec,
@@ -1599,11 +1677,28 @@ def analyze_pose_and_racket_for_rallies(
         "slotToPlayer": {str(rid): smap for rid, smap in slot_to_player_map.items()},
     }
 
+    all_court_counts: List[int] = []
+    toss_evidence_by_rally: Dict[int, Dict[str, float]] = {}
+    for rid_k, st_v in rally_slot_stats.items():
+        cc_list = st_v.get("court_counts") or []
+        if cc_list:
+            all_court_counts.extend(cc_list)
+        s0_t = float(st_v.get("slot0_toss") or 0.0)
+        s1_t = float(st_v.get("slot1_toss") or 0.0)
+        if s0_t > 0.0 or s1_t > 0.0:
+            toss_evidence_by_rally[int(rid_k)] = {
+                "slot0_toss": round(s0_t, 4),
+                "slot1_toss": round(s1_t, 4),
+            }
+    avg_court_players = round(float(np.mean(all_court_counts)), 2) if all_court_counts else 0.0
+
     return {
         "enabled": True,
-        "engine": f"RTMO-s (17-KP) + RTMDet-Hand + 9技動作辨識 + 球衣Re-ID + ITTF換邊 [{hw_plan['summary']}]",
+        "engine": f"RTMO-s (17-KP 雙打4人+防特寫) + RTMDet-Hand + 9技動作辨識 + 球衣Re-ID + ITTF換邊與發球輪轉 [{hw_plan['summary']}]",
         "sampleFps": round(eff_fps, 1),
         "analyzedFrames": analyzed_frames,
+        "avgCourtPlayers": avg_court_players,
+        "tossEvidenceByRally": toss_evidence_by_rally,
         "hardwarePlan": hw_plan,
         "poseTimeline": pose_timeline,
         "strokeEvents": stroke_events,

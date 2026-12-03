@@ -216,6 +216,73 @@ def _refine_net_line(
     ]
 
 
+def is_closeup_person_frame(frame_bgr: np.ndarray) -> Dict[str, Any]:
+    """Fast closeup / player-only frame gate (blocks false table & false ball detections on player closeups!).
+
+    Uses custom `camera_cls.onnx` FIRST if trained/installed; otherwise combines YCrCb portrait
+    skin-blob dominance (faces/necks/arms filling the center frame) so zoomed-in player closeups
+    are cleanly rejected without ever rejecting distant main-broadcast players!
+    """
+    if frame_bgr is None or frame_bgr.size == 0:
+        return {"isCloseup": False, "score": 0.0, "reason": ""}
+
+    # 1. Custom trained ONNX shot gate (if user trained & dropped camera_cls.onnx into models/)
+    try:
+        from custom_models import predict_camera_class_onnx
+
+        cls_pred = predict_camera_class_onnx(frame_bgr)
+        if cls_pred is not None:
+            is_cu = not bool(cls_pred.get("isMainTable", True))
+            return {
+                "isCloseup": is_cu,
+                "score": float(cls_pred.get("confidence", 0.0)),
+                "reason": f"自訓鏡頭模型：{cls_pred.get('labelZh', cls_pred.get('className'))}",
+                "className": cls_pred.get("className"),
+            }
+    except Exception:
+        pass
+
+    # 2. Built-in zero-dependency YCrCb compact face-blob closeup gate (wooden-floor-safe!)
+    sw, sh = 320, 180
+    small = cv2.resize(frame_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+    ycrcb = cv2.cvtColor(small, cv2.COLOR_BGR2YCrCb)
+    y_ch, cr_ch, cb_ch = ycrcb[:, :, 0], ycrcb[:, :, 1], ycrcb[:, :, 2]
+    skin = (y_ch >= 52) & (cr_ch >= 134) & (cr_ch <= 176) & (cb_ch >= 77) & (cb_ch <= 127)
+
+    # Compact face/head/neck blob check (rejects wide wooden gym floors covering >25% or bottom floor!)
+    skin_u8 = (skin.astype(np.uint8) * 255)
+    skin_u8 = cv2.morphologyEx(skin_u8, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    num_lbl, _, stats, centroids = cv2.connectedComponentsWithStats(skin_u8, connectivity=8)
+    best_face_frac = 0.0
+    for i in range(1, num_lbl):
+        area = float(stats[i, cv2.CC_STAT_AREA])
+        frac = area / float(sw * sh)
+        bw = float(stats[i, cv2.CC_STAT_WIDTH])
+        bh = float(stats[i, cv2.CC_STAT_HEIGHT])
+        cx = float(centroids[i][0]) / float(sw)
+        cy = float(centroids[i][1]) / float(sh)
+        asp = bw / max(1.0, bh)
+        fill = area / max(1.0, bw * bh)
+        if (
+            0.0135 <= frac <= 0.24
+            and 0.10 <= cy <= 0.68
+            and 0.12 <= cx <= 0.88
+            and 0.42 <= asp <= 2.10
+            and fill >= 0.36
+            and bw < sw * 0.72
+        ):
+            best_face_frac = max(best_face_frac, frac)
+
+    if best_face_frac >= 0.0135:
+        sc = min(0.98, max(0.74, 0.65 + best_face_frac * 9.0))
+        return {
+            "isCloseup": True,
+            "score": round(sc, 2),
+            "reason": f"人像特寫（臉部／上半身區塊 {best_face_frac * 100:.1f}%）",
+        }
+    return {"isCloseup": False, "score": 0.0, "reason": ""}
+
+
 def detect_table_quad_in_frame(
     frame_bgr: np.ndarray,
     *,
@@ -226,14 +293,38 @@ def detect_table_quad_in_frame(
 ) -> Optional[Dict[str, Any]]:
     """Detect the exact 4-corner table surface trapezoid + center net in a single video frame.
 
-    Supports:
-      - User-taught Lab color + quad prior (highest priority when user calibrated 4 corners!)
-      - Modern WTT Matte Black / Dark Charcoal tables on brighter gray/red/purple courts (WTT Macao 2026!)
-      - Classic ITTF Blue / Navy & Club Green tables
-      - Smooth local temporal gating when `prev_quad` is provided (tracks camera zoom/pan cleanly!)
+    Priority order (SpinLab Pro 5.0):
+      0. Hard Closeup Gate (`camera_cls.onnx` or portrait skin-blob gate) -> returns None immediately!
+      1. Custom user-trained `table_pose.onnx` (YOLO-pose 6-keypoint neural model) if installed!
+      2. User-taught Lab color + quad prior (highest OpenCV priority when user calibrated 4 corners!)
+      3. Modern WTT Matte Black / Dark Charcoal tables, ITTF Blue, and Club Green tables.
     """
     if frame_bgr is None or frame_bgr.size == 0:
         return None
+
+    # 0. Hard Closeup Gate: NEVER hallucinate a table on zoomed-in player/face closeups!
+    cu = is_closeup_person_frame(frame_bgr)
+    if cu["isCloseup"]:
+        return None
+
+    # 1. Auto-drop-in custom trained table_pose.onnx (replaces OpenCV automatically once user trains!)
+    try:
+        from custom_models import predict_table_pose_onnx
+
+        onnx_tbl = predict_table_pose_onnx(frame_bgr)
+        if onnx_tbl is not None:
+            if not onnx_tbl.get("found"):
+                return None
+            return {
+                "quad": onnx_tbl["quad"],
+                "netLine": onnx_tbl["netLine"],
+                "roi": onnx_tbl["roi"],
+                "confidence": onnx_tbl["confidence"],
+                "palette": onnx_tbl.get("palette", "custom_onnx_pose"),
+            }
+    except Exception:
+        pass
+
     dw, dh = 400, 225
     small = cv2.resize(frame_bgr, (dw, dh), interpolation=cv2.INTER_AREA)
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)

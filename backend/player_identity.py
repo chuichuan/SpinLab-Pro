@@ -867,3 +867,229 @@ def lookup_table_prior(data_dir: Any, source_key: Optional[str] = None) -> Optio
         return priors[source_key.strip()[:120]]
     return None
 
+
+# ==============================================================================
+# Singles / Doubles Detection + ITTF Serve-Rotation State Machine (SpinLab Pro 5.0)
+# ==============================================================================
+
+def detect_match_format(
+    title: str = "",
+    player_a: str = "",
+    player_b: str = "",
+    avg_court_players: float = 0.0,
+) -> Dict[str, Any]:
+    """Detect whether a match is Singles (2 players) or Doubles (4 players: MD / WD / XD)."""
+    import re
+
+    blob = f"{title} {player_a} {player_b}"
+    is_doubles_text = bool(
+        re.search(
+            r"(\bMD\b|\bWD\b|\bXD\b|doubles|mixed\s*doubles|雙打|男雙|女雙|混雙|男女雙)",
+            blob,
+            re.I,
+        )
+    )
+    has_partner_slash = ("/" in player_a and "/" in player_b) or bool(re.search(r"[A-Za-z\u4e00-\u9fff]+/[A-Za-z\u4e00-\u9fff]+", blob))
+    is_doubles_pose = float(avg_court_players) >= 2.85
+
+    if is_doubles_text or has_partner_slash or is_doubles_pose:
+        reason = (
+            "標題／計分板含雙打標記"
+            if (is_doubles_text or has_partner_slash)
+            else f"場上平均偵測 {avg_court_players:.1f} 位選手（4 人雙打站位）"
+        )
+        # Try parsing individual doubles partner names if separated by '/' or '&'
+        def _split_pair(name: str, side: str) -> List[str]:
+            parts = [p.strip() for p in re.split(r"[/＆&＋+]", name or "") if p.strip()]
+            if len(parts) >= 2:
+                return [parts[0][:24], parts[1][:24]]
+            base = (name or f"組合 {side}").strip()[:18]
+            return [f"{base}·1", f"{base}·2"]
+
+        pa_pair = _split_pair(player_a, "A")
+        pb_pair = _split_pair(player_b, "B")
+        return {
+            "matchFormat": "doubles",
+            "labelZh": "雙打（4 人追蹤）",
+            "reason": reason,
+            "roster": {
+                "A1": pa_pair[0],
+                "A2": pa_pair[1],
+                "B1": pb_pair[0],
+                "B2": pb_pair[1],
+            },
+        }
+    return {
+        "matchFormat": "singles",
+        "labelZh": "單打（2 人追蹤）",
+        "reason": "單打對陣",
+        "roster": {
+            "A1": (player_a or "選手 A").strip(),
+            "B1": (player_b or "選手 B").strip(),
+        },
+    }
+
+
+def resolve_match_servers(
+    rallies: List[Dict[str, Any]],
+    *,
+    match_format: str = "singles",
+    slot_to_player: Optional[Dict[int, Dict[str, str]]] = None,
+    toss_evidence_by_rally: Optional[Dict[int, Dict[str, float]]] = None,
+    first_server_by_game_override: Optional[Dict[int, str]] = None,
+) -> Dict[str, Any]:
+    """ITTF Law 2.13.3 (Singles) & Law 2.13.4 (Doubles) Mathematical Serve-Rotation State Machine.
+
+    Once the opening server of a game is anchored (from explicit user override, OCR scoreboard serve dot,
+    or serve-toss upward wrist evidence + first-ball origin), EVERY subsequent point follows ITTF rules:
+      - Normal play: switch server every 2 total points `(sA + sB) // 2 % 2`.
+      - Deuce (`sA >= 10 and sB >= 10`): switch server every 1 point `(sA + sB) % 2`.
+      - Next game automatically alternates which side serves first!
+      - Doubles 4-player order: rotates `A1 -> B1 -> A2 -> B2 -> A1` every 2 points (1 point at deuce),
+        with diagonal right-half serve validation.
+    """
+    if not rallies:
+        return {"matchFormat": match_format, "firstServerByGame": {}, "ruleLockedCount": 0}
+
+    ov = {int(k): str(v).upper() for k, v in (first_server_by_game_override or {}).items() if str(v).upper() in ("A", "B")}
+    slot_map = slot_to_player or {}
+    toss_map = toss_evidence_by_rally or {}
+
+    # Group rallies by gameNum
+    games_order: List[int] = []
+    by_game: Dict[int, List[Dict[str, Any]]] = {}
+    for r in rallies:
+        g = int(r.get("gameNum") or 1)
+        if g not in by_game:
+            games_order.append(g)
+            by_game[g] = []
+        by_game[g].append(r)
+
+    # Infer Game 1 opening server by voting across rallies with valid scores + toss/OCR clues
+    def _vote_game_first_server(g_num: int, g_rallies: List[Dict[str, Any]]) -> Tuple[str, float]:
+        if g_num in ov:
+            return ov[g_num], 1.0
+        votes_a, votes_b = 0.0, 0.0
+        for idx, r in enumerate(g_rallies):
+            rid = int(r.get("id") or 0)
+            pts = _parse_pair(r.get("scoreBefore"))
+            total_pts = (pts[0] + pts[1]) if pts is not None else idx
+            is_deuce = pts is not None and pts[0] >= 10 and pts[1] >= 10
+            parity = ((total_pts - 20) % 2) if is_deuce else ((total_pts // 2) % 2)
+
+            # Collect signal for WHO is serving this specific rally (A or B)
+            obs_a, obs_b = 0.0, 0.0
+            srv_hint = str(r.get("server") or "").upper()
+            if srv_hint == "A":
+                obs_a += 1.0
+            elif srv_hint == "B":
+                obs_b += 1.0
+
+            # Strongest kinematic cue: vertical serve toss motion before rally impact!
+            te = toss_map.get(rid)
+            if te:
+                sm = slot_map.get(rid) or {"slot0": "A", "slot1": "B"}
+                p0 = sm.get("slot0", "A")
+                p1 = sm.get("slot1", "B")
+                s0_toss = float(te.get("slot0_toss", 0.0))
+                s1_toss = float(te.get("slot1_toss", 0.0))
+                if s0_toss > s1_toss * 1.25 and s0_toss >= 0.015:
+                    if p0 == "A":
+                        obs_a += 2.2
+                    else:
+                        obs_b += 2.2
+                elif s1_toss > s0_toss * 1.25 and s1_toss >= 0.015:
+                    if p1 == "A":
+                        obs_a += 2.2
+                    else:
+                        obs_b += 2.2
+
+            # Map observed current server back to Game opening server via ITTF parity!
+            if obs_a > obs_b:
+                w = obs_a - obs_b
+                if parity == 0:
+                    votes_a += w
+                else:
+                    votes_b += w
+            elif obs_b > obs_a:
+                w = obs_b - obs_a
+                if parity == 0:
+                    votes_b += w
+                else:
+                    votes_a += w
+
+        tot = votes_a + votes_b
+        if tot <= 1e-6:
+            return "A", 0.55
+        if votes_a >= votes_b:
+            return "A", round(min(0.98, 0.55 + 0.43 * (votes_a / tot)), 2)
+        return "B", round(min(0.98, 0.55 + 0.43 * (votes_b / tot)), 2)
+
+    # Determine Game 1 opening server, then alternate every game (unless overridden or strongly contradicted)
+    g1 = games_order[0]
+    g1_first, g1_conf = _vote_game_first_server(g1, by_game[g1])
+    first_by_game: Dict[int, str] = {}
+    rule_locked_count = 0
+
+    for g_idx, g_num in enumerate(games_order):
+        if g_num in ov:
+            first_srv = ov[g_num]
+            anchor_src = "使用者鎖定本局首發"
+        else:
+            # ITTF rule: alternating first server each game (G1=X, G2=opp, G3=X...)
+            rule_first = g1_first if ((g_num - g1) % 2 == 0) else ("B" if g1_first == "A" else "A")
+            obs_first, obs_conf = _vote_game_first_server(g_num, by_game[g_num])
+            # Follow ITTF game alternation unless the game has overwhelming direct toss evidence otherwise
+            first_srv = obs_first if (obs_conf >= 0.90 and g_idx == 0) else rule_first
+            anchor_src = "ITTF 局間輪換規則" if g_idx > 0 else "開局發球拋球／首球鎖定"
+        first_by_game[g_num] = first_srv
+        opp_srv = "B" if first_srv == "A" else "A"
+
+        # Doubles 4-slot serving order per game: [first1, opp1, first2, opp2]
+        doubles_cycle = [f"{first_srv}1", f"{opp_srv}1", f"{first_srv}2", f"{opp_srv}2"]
+
+        for r_idx, r in enumerate(by_game[g_num]):
+            pts = _parse_pair(r.get("scoreBefore"))
+            has_real_score = pts is not None
+            total_pts = (pts[0] + pts[1]) if pts is not None else r_idx
+            is_deuce = pts is not None and pts[0] >= 10 and pts[1] >= 10
+
+            if is_deuce:
+                turn_idx = 10 + (total_pts - 20)
+                rule_lbl = f"ITTF 10-10 輪發（第 {total_pts + 1} 分）"
+            else:
+                turn_idx = total_pts // 2
+                rule_lbl = f"ITTF 每 2 分換發（{pts[0]}-{pts[1]}）" if has_real_score else f"依回合序推算（{anchor_src}）"
+
+            cur_side = first_srv if (turn_idx % 2 == 0) else opp_srv
+            r["server"] = cur_side
+            r["serveRuleReason"] = rule_lbl
+            r["matchFormat"] = match_format
+            if match_format == "doubles":
+                srv_slot = doubles_cycle[turn_idx % 4]
+                recv_slot = doubles_cycle[(turn_idx + 1) % 4]
+                r["serverPlayerSlot"] = srv_slot
+                r["receiverPlayerSlot"] = recv_slot
+                r["serveRuleReason"] = f"雙打輪轉 {srv_slot}→{recv_slot}（{rule_lbl}）"
+            else:
+                r["serverPlayerSlot"] = f"{cur_side}1"
+                r["receiverPlayerSlot"] = f"{'B' if cur_side == 'A' else 'A'}1"
+
+            # Sync rally phase with locked server if not manually overridden
+            if not r.get("manualPhase"):
+                strokes_n = int(r.get("strokes") or 0)
+                if strokes_n >= 5:
+                    r["phase"] = "rally"
+                else:
+                    r["phase"] = "serve" if cur_side == "A" else "receive"
+            if has_real_score or g_num in ov:
+                rule_locked_count += 1
+
+    return {
+        "matchFormat": match_format,
+        "firstServerByGame": {str(k): v for k, v in first_by_game.items()},
+        "g1AnchorConfidence": g1_conf,
+        "ruleLockedCount": rule_locked_count,
+    }
+
+

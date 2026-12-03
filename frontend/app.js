@@ -12,7 +12,7 @@
     rally:      { label: '相持段', color: '#34d399', bg: 'rgba(52,211,153,0.22)' },
     unmeasured: { label: '主機位段 (未測板數)', color: '#94a3b8', bg: 'rgba(148,163,184,0.20)' }
   };
-  const BASE_DOC_TITLE = 'SpinLab Pro 4.1 — 動態四點球桌・每局並行・9 技即時戰況・選配超省 Token 大模型複核';
+  const BASE_DOC_TITLE = 'SpinLab Pro 5.0 — 特寫防假球閘門・雙打4人與ITTF發球輪轉・AI訓練AI工廠・全網賽事雷達';
 
   const state = {
     mode: 'empty', // 'empty' | 'video' | 'youtube' | 'imported-novideo'
@@ -84,6 +84,9 @@
     },
 
     // Analytics outputs
+    matchFormat: 'singles',
+    matchFormatInfo: null,
+    serveRotation: null,
     rallies: [],
     replays: [],
     shots: [],
@@ -114,9 +117,25 @@
     autoSaveTimer: null,
     titleFlashTimer: null,
 
-    // WTT Match Catalog
+    // All-Web Multi-Tier Match Catalog & Radar Presets
     wttCatalog: [],
+    matchPresets: [],
     activeWttFilter: 'all',
+
+    // SpinLab Pro 5.0: AI Training Factory & Gatekeeper Canvas State
+    training: {
+      summary: null,
+      customModels: null,
+      samples: [],
+      statusFilter: 'pending',
+      categoryFilter: 'all',
+      selectedId: null,
+      imgObj: null,
+      imgUrlLoaded: '',
+      dragCornerIdx: -1,
+      uploadSlot: 'camera_cls',
+      activeTab: false
+    },
 
     rafId: null,
     lastFrameTs: 0,
@@ -220,7 +239,8 @@
     btnRoiDone: $('btn-roi-done'),
     btnRoiCancel: $('btn-roi-cancel'),
 
-    // v4.0 Live Right-Side Match Telemetry & Interactive AI Teaching DOM Refs
+    // v4.0 / v5.0 Live Right-Side Match Telemetry & Interactive AI Teaching DOM Refs
+    liveFormatBadge: $('live-format-badge'),
     liveTableLockBadge: $('live-table-lock-badge'),
     liveHwPlanBadge: $('live-hw-plan-badge'),
     liveLeftCard: $('live-left-card'),
@@ -229,6 +249,8 @@
     liveRightPosLbl: $('live-right-pos-lbl'),
     liveLeftServeBadge: $('live-left-serve-badge'),
     liveRightServeBadge: $('live-right-serve-badge'),
+    liveServeRuleText: $('live-serve-rule-text'),
+    liveServeSlotPill: $('live-serve-slot-pill'),
     liveLeftJersey: $('live-left-jersey'),
     liveRightJersey: $('live-right-jersey'),
     liveLeftName: $('live-left-name'),
@@ -258,12 +280,45 @@
     btnLlmCalibrateOpening: $('btn-llm-calibrate-opening'),
     teachMemorySummary: $('teach-memory-summary'),
     btnTeachTableQuad: $('btn-teach-table-quad'),
+    btnTeachFirstServer: $('btn-teach-first-server'),
+    btnTeachMatchFormat: $('btn-teach-match-format'),
+    lblTeachMatchFormat: $('lbl-teach-match-format'),
     btnTeachFlipA: $('btn-teach-flip-a'),
     btnTeachFlipB: $('btn-teach-flip-b'),
     lblTeachFlipA: $('lbl-teach-flip-a'),
     lblTeachFlipB: $('lbl-teach-flip-b'),
     btnTeachSwapSides: $('btn-teach-swap-sides'),
     btnTeachNonTable: $('btn-teach-non-table'),
+
+    // SpinLab Pro 5.0: Match Radar Presets + AI Training Factory Workbench Refs
+    matchPresetChips: $('match-preset-chips'),
+    badgeTrainingPending: $('badge-training-pending'),
+    onnxStatusCameraCls: $('onnx-status-camera_cls'),
+    onnxStatusTablePose: $('onnx-status-table_pose'),
+    onnxStatusBallTrack: $('onnx-status-ball_tracknet'),
+    trainReadyCameraLbl: $('train-ready-camera-lbl'),
+    trainReadyCameraBar: $('train-ready-camera-bar'),
+    trainReadyTableLbl: $('train-ready-table-lbl'),
+    trainReadyTableBar: $('train-ready-table-bar'),
+    trainReadyBallLbl: $('train-ready-ball-lbl'),
+    trainReadyBallBar: $('train-ready-ball-bar'),
+    onnxUploadInput: $('onnx-upload-input'),
+    btnTrainHarvest: $('btn-train-harvest'),
+    btnTrainCaptureNow: $('btn-train-capture-now'),
+    btnTrainVlmPreverify: $('btn-train-vlm-preverify'),
+    btnTrainBatchApprove: $('btn-train-batch-approve'),
+    btnTrainExportZip: $('btn-train-export-zip'),
+    trainSummaryPill: $('train-summary-pill'),
+    trainCategoryFilter: $('train-category-filter'),
+    trainSampleList: $('train-sample-list'),
+    trainCurTitle: $('train-cur-title'),
+    trainCurNote: $('train-cur-note'),
+    trainCurStatusBadge: $('train-cur-status-badge'),
+    trainingReviewCanvas: $('training-review-canvas'),
+    trainCanvasEmpty: $('train-canvas-empty'),
+    btnTrainClearBall: $('btn-train-clear-ball'),
+    btnTrainDeleteSample: $('btn-train-delete-sample'),
+    btnTrainApproveNext: $('btn-train-approve-next'),
 
     // Optional LLM Co-Pilot Header, Coach Dossier & Settings Modal
     btnOpenLlmModal: $('btn-open-llm-modal'),
@@ -1047,7 +1102,7 @@
     } else if (prov === 'hd_25fps_pose_racket_measured' || prov === 'hd_25fps_ball_tracking') {
       el.provenanceBanner.className = 'rounded-xl px-3.5 py-2 border border-emerald-500/35 bg-emerald-500/10 text-xs flex flex-wrap items-center justify-between gap-2';
       el.provenanceBadge.className = 'px-2 py-0.5 rounded-md font-bold text-[11px] bg-emerald-500/20 text-emerald-300 shrink-0';
-      el.provenanceBadge.textContent = poseOn ? 'v4.0 動態四點球桌 ＋ 25fps 球軌 ＋ 9 技骨架實測' : 'v4.0 動態四點球桌 ＋ 25fps 球軌實測';
+      el.provenanceBadge.textContent = poseOn ? 'v5.0 防特寫球桌閘門 ＋ 25fps 球軌 ＋ 9 技骨架實測' : 'v5.0 防特寫球桌閘門 ＋ 25fps 球軌實測';
       const poseTxt = poseOn
         ? `｜RTMO-s 骨架覆蓋率 ${bioA?.poseCoveragePct ?? 0}% / ${bioB?.poseCoveragePct ?? 0}%`
         : '';
@@ -1239,6 +1294,10 @@
       }
       const data = await resp.json();
       if (data.teachingMemory) state.teachingMemory = data.teachingMemory;
+      if (data.trainingSummary) {
+        state.training.summary = data.trainingSummary;
+        renderTrainingSummaryUI();
+      }
       if (data.result) {
         const keepTime = state.currentTime;
         applyAnalysisResult(data.result, { autoPureDuel: false, preserveTime: true });
@@ -1259,6 +1318,9 @@
     if (res.projectId) state.projectId = res.projectId;
     if (res.videoId) state.uploadedVideoId = res.videoId;
     if (res.videoName) state.videoName = res.videoName;
+    state.matchFormat = res.matchFormat || 'singles';
+    state.matchFormatInfo = res.matchFormatInfo || null;
+    state.serveRotation = res.serveRotation || null;
     state.analysisMode = res.analysisMode || 'hd_broadcast_ai';
     state.dataProvenance = res.dataProvenance || (res.analysisMode === 'youtube_storyboard_ai' ? 'prescan_camera_only' : 'hd_pass1_coarse');
     state.downloadFallbackReason = res.downloadFallbackReason || null;
@@ -1301,6 +1363,9 @@
 
     if (state.hardwarePlan && el.liveHwPlanBadge) {
       el.liveHwPlanBadge.textContent = `⚡ ${state.hardwarePlan.summary}`;
+    }
+    if (el.lblTeachMatchFormat) {
+      el.lblTeachMatchFormat.textContent = state.matchFormat === 'doubles' ? '👥 切換單打' : '👥 切換雙打';
     }
 
     if (!state.cleanCut) state.videoSourceMode = 'raw';
@@ -2247,6 +2312,66 @@
         ctx.restore();
       }
     });
+
+    // SpinLab Pro 5.0: Render Doubles Partner Skeletons (A2 sky-blue / B2 coral-rose) when present!
+    if (state.settings.showSkeleton) {
+      const partnerStyles = {
+        A2: { bone: '#38bdf8', joint: '#bae6fd', labelBg: 'rgba(12,74,110,0.86)', tag: 'A2 雙打搭檔' },
+        B2: { bone: '#fb7185', joint: '#ffe4e6', labelBg: 'rgba(136,19,55,0.86)', tag: 'B2 雙打搭檔' }
+      };
+      ['A2', 'B2'].forEach((pk) => {
+        const pr0 = f0.players?.[pk];
+        const pr1 = f1.players?.[pk];
+        const prRef = alpha < 0.5 ? (pr0 || pr1) : (pr1 || pr0);
+        if (!prRef || !prRef.kpts) return;
+        const st = partnerStyles[pk];
+        const pkpts = prRef.kpts.map((kp, idx) => {
+          const k0 = pr0?.kpts?.[idx];
+          const k1 = pr1?.kpts?.[idx];
+          if (k0 && k1 && k0[2] >= 0.18 && k1[2] >= 0.18) {
+            return [(k0[0] + (k1[0] - k0[0]) * alpha) * w, (k0[1] + (k1[1] - k0[1]) * alpha) * h, Math.min(k0[2], k1[2])];
+          }
+          return [kp[0] * w, kp[1] * h, kp[2]];
+        });
+        ctx.save();
+        COCO_BONES.forEach(([a, b]) => {
+          const ka = pkpts[a], kb = pkpts[b];
+          if (!ka || !kb || ka[2] < 0.18 || kb[2] < 0.18) return;
+          ctx.beginPath();
+          ctx.moveTo(ka[0], ka[1]);
+          ctx.lineTo(kb[0], kb[1]);
+          ctx.strokeStyle = st.bone;
+          ctx.lineWidth = 2.0;
+          ctx.setLineDash([4, 2]);
+          ctx.stroke();
+        });
+        ctx.setLineDash([]);
+        pkpts.forEach((kp, idx) => {
+          if (kp[2] < 0.18 || (idx >= 1 && idx <= 4)) return;
+          ctx.beginPath();
+          ctx.arc(kp[0], kp[1], 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = st.joint;
+          ctx.fill();
+        });
+        if (state.settings.showLabels && prRef.bbox) {
+          const rosterName = state.matchFormatInfo?.roster?.[pk] || st.tag;
+          const bx = Math.max(4, Math.min(w - 90, prRef.bbox[0] * w));
+          const by = Math.max(18, prRef.bbox[1] * h - 6);
+          ctx.font = '600 9.5px Inter, Noto Sans TC, sans-serif';
+          const tw = ctx.measureText(rosterName).width + 10;
+          ctx.fillStyle = st.labelBg;
+          ctx.strokeStyle = st.bone;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(bx, by - 13, tw, 16, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(rosterName, bx + 5, by - 2);
+        }
+        ctx.restore();
+      });
+    }
   }
 
   function drawDynamicTableQuadOverlay(ctx, t, w, h, orient) {
@@ -2469,8 +2594,31 @@
 
     const leftServing = curServer === leftId;
     const rightServing = curServer === rightId;
-    if (el.liveLeftServeBadge) el.liveLeftServeBadge.classList.toggle('hidden', !leftServing);
-    if (el.liveRightServeBadge) el.liveRightServeBadge.classList.toggle('hidden', !rightServing);
+    const isDoubles = state.matchFormat === 'doubles';
+    const srvSlotLbl = rRef?.serverPlayerSlot || (curServer ? `${curServer}1` : '');
+    const recvSlotLbl = rRef?.receiverPlayerSlot || '';
+    if (el.liveFormatBadge) {
+      el.liveFormatBadge.textContent = isDoubles ? '👥 雙打 4 人' : '單打';
+      el.liveFormatBadge.className = isDoubles
+        ? 'px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/50 text-[10px] font-bold'
+        : 'px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 text-[10px] font-bold';
+    }
+    if (el.liveLeftServeBadge) {
+      el.liveLeftServeBadge.classList.toggle('hidden', !leftServing);
+      if (leftServing) el.liveLeftServeBadge.textContent = isDoubles ? `🟡 發球 ${srvSlotLbl}` : '🟡 發球';
+    }
+    if (el.liveRightServeBadge) {
+      el.liveRightServeBadge.classList.toggle('hidden', !rightServing);
+      if (rightServing) el.liveRightServeBadge.textContent = isDoubles ? `🟡 發球 ${srvSlotLbl}` : '🟡 發球';
+    }
+    if (el.liveServeRuleText) {
+      el.liveServeRuleText.textContent = rRef?.serveRuleReason
+        ? `🟡 ${rRef.serveRuleReason}`
+        : (isDoubles ? '🟡 雙打 4 人輪轉（A1→B1→A2→B2 每 2 分換發）' : '🟡 ITTF 單打每 2 分換發（10-10 起每分輪發）');
+    }
+    if (el.liveServeSlotPill) {
+      el.liveServeSlotPill.textContent = srvSlotLbl && recvSlotLbl ? `${srvSlotLbl}→${recvSlotLbl}` : (curServer ? `${curServer} 發` : '--');
+    }
     if (el.liveLeftCard) {
       el.liveLeftCard.className = leftServing
         ? 'col-span-5 rounded-md px-2 py-1.5 bg-amber-500/12 border border-amber-400/60 transition'
@@ -4171,16 +4319,29 @@
   }
 
   // ==========================================
-  // 13. WTT MATCH CATALOG & LIVE SEARCH MODAL
+  // 13. ALL-WEB MULTI-TIER MATCH RADAR & LIVE YOUTUBE SEARCH MODAL (SpinLab Pro 5.0)
   // ==========================================
   async function loadWttCatalog() {
     try {
       const resp = await fetch('/api/wtt/catalog');
       const data = await resp.json();
       state.wttCatalog = data.matches || [];
+      state.matchPresets = data.presets || [];
       renderQuickWttChips();
+      renderMatchPresetChips();
       renderWttModalGrid(state.wttCatalog);
     } catch (_) {}
+  }
+
+  function renderMatchPresetChips() {
+    if (!el.matchPresetChips) return;
+    const presets = state.matchPresets || [];
+    if (!presets.length) return;
+    el.matchPresetChips.innerHTML = presets.map((p) => `
+      <button type="button" class="btn-match-preset inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 transition cursor-pointer" data-tier="${escapeHtml(p.tier || p.id)}" data-query="${escapeHtml(p.query || '')}" title="${escapeHtml(p.description || '')}">
+        <span>${escapeHtml(p.label)}</span>
+      </button>
+    `).join('');
   }
 
   function renderQuickWttChips() {
@@ -4193,7 +4354,7 @@
       </button>
     `).join('') + `
       <button type="button" id="btn-more-wtt-inline" class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 transition cursor-pointer">
-        + 全部 ${state.wttCatalog.length} 場 WTT 賽事與搜尋
+        🌐 台灣國小／全中運／球館／雙打／團體與 WTT 全網搜尋
       </button>
     `;
     const moreBtn = $('btn-more-wtt-inline');
@@ -4202,16 +4363,17 @@
 
   function renderWttModalGrid(matches) {
     if (!matches.length) {
-      el.wttMatchGrid.innerHTML = '<div class="col-span-full py-12 text-center text-sm text-slate-400">找不到符合條件的 WTT 賽事，請嘗試上方「即時搜尋 YouTube WTT」</div>';
+      el.wttMatchGrid.innerHTML = '<div class="col-span-full py-12 text-center text-sm text-slate-400">找不到符合條件的桌球賽事，請點上方「⚡ 一鍵雷達快搜」或輸入關鍵字搜尋全網 YouTube</div>';
       return;
     }
     el.wttMatchGrid.innerHTML = matches.map((m) => `
       <div class="match-card studio-subcard rounded-xl overflow-hidden flex flex-col cursor-pointer btn-select-wtt-card" data-id="${m.id}">
-        <div class="relative aspect-video bg-slate-950 overflow-hidden">
-          <img src="${m.thumbnail}" alt="${escapeHtml(m.title)}" loading="lazy" class="w-full h-full object-cover" />
-          <div class="absolute top-2 left-2 flex items-center gap-1">
-            <span class="px-1.5 py-0.5 rounded bg-slate-950/85 text-[10px] font-bold text-cyan-300 border border-cyan-500/30">${escapeHtml(m.category)} · ${escapeHtml(m.round)}</span>
-            ${m.taiwan_player ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/90 text-[10px] font-bold text-slate-950">台灣選手</span>' : ''}
+        <div class="relative h-36 shrink-0 bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/60 overflow-hidden">
+          <img src="${m.thumbnail}" alt="${escapeHtml(m.title)}" loading="lazy" class="w-full h-full object-cover" onerror="this.style.opacity='0'" />
+          <div class="absolute top-2 left-2 flex items-center gap-1 flex-wrap">
+            <span class="px-1.5 py-0.5 rounded bg-slate-950/85 text-[10px] font-bold text-cyan-300 border border-cyan-500/30">${escapeHtml(m.category)} · ${escapeHtml(m.round || 'Match')}</span>
+            ${m.matchFormat === 'doubles' ? '<span class="px-1.5 py-0.5 rounded bg-fuchsia-500/90 text-[10px] font-bold text-white">👥 雙打</span>' : ''}
+            ${m.taiwan_player ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/90 text-[10px] font-bold text-slate-950">台灣</span>' : ''}
           </div>
           ${m.duration ? `<span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white">${formatDurShort(m.duration)}</span>` : ''}
         </div>
@@ -4222,7 +4384,7 @@
           </div>
           <div class="flex items-center justify-between gap-1 pt-1">
             <div class="flex items-center gap-1 flex-wrap">
-              ${(m.tags || []).slice(0, 2).map((tg) => `<span class="px-1.5 py-0.5 rounded bg-slate-900 text-[10px] text-slate-400 border border-slate-800">${escapeHtml(tg)}</span>`).join('')}
+              ${(m.tags || []).slice(0, 3).map((tg) => `<span class="px-1.5 py-0.5 rounded bg-slate-900 text-[10px] text-slate-300 border border-slate-800">${escapeHtml(tg)}</span>`).join('')}
             </div>
             <span class="text-[11px] font-semibold text-cyan-400 shrink-0">載入分析 →</span>
           </div>
@@ -4248,13 +4410,15 @@
     renderWttModalGrid(list);
   }
 
-  async function runWttLiveSearch() {
-    const q = el.wttSearchInput.value.trim();
-    if (!q) { applyWttFilter('all'); return; }
-    el.wttMatchGrid.innerHTML = '<div class="col-span-full py-12 text-center text-xs text-cyan-300">正在即時搜尋 YouTube WTT 官方比賽影片...</div>';
+  async function runWttLiveSearch(tierOverride = 'all', queryOverride = null) {
+    const q = (queryOverride != null ? String(queryOverride) : el.wttSearchInput.value).trim();
+    if (queryOverride != null && el.wttSearchInput) el.wttSearchInput.value = q;
+    if (!q && tierOverride === 'all') { applyWttFilter('all'); return; }
+    el.wttMatchGrid.innerHTML = `<div class="col-span-full py-12 text-center text-xs text-cyan-300">🔍 正在即時搜尋全網 YouTube 桌球賽事「${escapeHtml(q || tierOverride)}」...</div>`;
     try {
-      const resp = await fetch(`/api/wtt/search?q=${encodeURIComponent(q)}&limit=12`);
+      const resp = await fetch(`/api/matches/search?q=${encodeURIComponent(q)}&tier=${encodeURIComponent(tierOverride)}&limit=12`);
       const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '搜尋失敗');
       renderWttModalGrid(data.matches || []);
     } catch (err) {
       el.wttMatchGrid.innerHTML = `<div class="col-span-full py-12 text-center text-xs text-rose-400">搜尋失敗：${escapeHtml(err.message)}</div>`;
@@ -4263,7 +4427,8 @@
 
   function openWttModal() {
     el.wttModal.classList.remove('hidden');
-    lucide.createIcons();
+    renderMatchPresetChips();
+    if (window.lucide) lucide.createIcons();
   }
   function closeWttModal() {
     el.wttModal.classList.add('hidden');
@@ -4285,10 +4450,11 @@
   }
 
   function exportCSV() {
-    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '板數', '最高球速(km/h)', '三段分類', '落點', '短球次數', '長球次數', '技術', '得失分', '數據來源', '主要旋轉', '備註'];
+    const headers = ['回合編號', '開始(s)', '結束(s)', '局數比數', '發球方', '發球輪轉', '板數', '最高球速(km/h)', '三段分類', '落點', '短球次數', '長球次數', '技術', '得失分', '數據來源', '主要旋轉', '備註'];
     const rows = state.rallies.map((r) => [
       r.id, r.start, r.end, `"${r.scoreLabel || ''}"`,
       r.server === 'A' ? state.players.A : r.server === 'B' ? state.players.B : '',
+      `"${r.serveRuleReason || ''}"`,
       r.strokes != null ? r.strokes : '',
       r.peakSpeed != null ? r.peakSpeed : '',
       (PHASE_META[getEffectivePhase(r)] || PHASE_META.unmeasured).label,
@@ -4302,16 +4468,17 @@
       `"${(r.note || '').replace(/"/g, '""')}"`
     ]);
     const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    downloadFile('spinlab_pro_v40_analysis.csv', csv, 'text/csv;charset=utf-8;');
-    showToast('已下載 SpinLab Pro 4.0 CSV 數據表（含短/長球、物理旋轉與數據來源）', 'success');
+    downloadFile('spinlab_pro_v50_analysis.csv', csv, 'text/csv;charset=utf-8;');
+    showToast('已下載 SpinLab Pro 5.0 CSV 數據表（含發球輪轉、短/長球與物理旋轉）', 'success');
   }
 
   function exportMarkdown() {
-    downloadFile('spinlab_pro_v40_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
-    showToast('已下載 SpinLab Pro 4.0 Markdown 賽後檢討與戰略報告', 'success');
+    downloadFile('spinlab_pro_v50_report.md', el.reportTextarea.value, 'text/markdown;charset=utf-8;');
+    showToast('已下載 SpinLab Pro 5.0 Markdown 賽後檢討與戰略報告', 'success');
   }
 
   function switchTab(tabName) {
+    state.training.activeTab = (tabName === 'training');
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${tabName}`));
     if (tabName === 'coach' && state.charts.coachRadar) {
@@ -4324,6 +4491,9 @@
       state.charts.threePhase.resize();
     } else if (tabName === 'ai-audit' && state.charts.momentum) {
       state.charts.momentum.resize();
+    } else if (tabName === 'training') {
+      loadTrainingFactory();
+      requestAnimationFrame(drawTrainingReviewCanvas);
     }
   }
 
@@ -4609,6 +4779,28 @@
     // Interactive '🎓 教 AI 修正' Quick-Teach Controls
     if (el.btnTeachTableQuad) {
       el.btnTeachTableQuad.addEventListener('click', () => startCalib('table'));
+    }
+    if (el.btnTeachFirstServer) {
+      el.btnTeachFirstServer.addEventListener('click', async () => {
+        const rCur = state.rallies.find((r) => state.currentTime >= r.start - 1.5 && state.currentTime <= r.end + 1.5) || state.rallies[0];
+        const gNum = rCur?.gameNum || 1;
+        const curFirst = state.serveRotation?.firstServerByGame?.[String(gNum)] || rCur?.server || 'A';
+        const nextFirst = curFirst === 'A' ? 'B' : 'A';
+        await sendTeachAction({ action: 'set_first_server', gameNum: gNum, firstServer: nextFirst });
+      });
+    }
+    if (el.btnTeachMatchFormat) {
+      el.btnTeachMatchFormat.addEventListener('click', async () => {
+        const nextFmt = state.matchFormat === 'doubles' ? 'singles' : 'doubles';
+        await sendTeachAction({ action: 'set_match_format', matchFormat: nextFmt });
+      });
+    }
+    if (el.matchPresetChips) {
+      el.matchPresetChips.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-match-preset');
+        if (!btn) return;
+        runWttLiveSearch(btn.dataset.tier || 'all', btn.dataset.query || '');
+      });
     }
     if (el.btnTeachFlipA) {
       el.btnTeachFlipA.addEventListener('click', async () => {
@@ -5266,13 +5458,591 @@
   }
 
   // ==========================================
-  // 16. INIT (Clean Real-Analysis Launch — SpinLab Pro 4.1)
+  // 15B. SPINLAB PRO 5.0: "AI TRAINS AI" TRAINING FACTORY & 1-SECOND HUMAN GATEKEEPER
+  // ==========================================
+  const TRAIN_CAT_META = {
+    main_table_play: { label: '🏓 正中球桌', badgeCls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+    closeup_player: { label: '👤 純拍人特寫', badgeCls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
+    replay_slowmo: { label: '🎬 斜拍／重播', badgeCls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
+    crowd_other: { label: '🏟️ 觀眾／過場', badgeCls: 'bg-slate-700/60 text-slate-300 border-slate-600' }
+  };
+
+  function getSelectedTrainingSample() {
+    if (!state.training.selectedId) return null;
+    return (state.training.samples || []).find((s) => s.id === state.training.selectedId) || null;
+  }
+
+  function renderTrainingSummaryUI() {
+    const sum = state.training.summary;
+    const cm = state.training.customModels;
+    if (sum) {
+      if (el.badgeTrainingPending) {
+        el.badgeTrainingPending.textContent = String(sum.pending || 0);
+      }
+      if (el.trainSummaryPill) {
+        el.trainSummaryPill.textContent = `總計 ${sum.total || 0} · 待把關 ${sum.pending || 0} · 已核准 ${sum.approved || 0}`;
+      }
+      const rPct = sum.readinessPct || {};
+      const tg = sum.targets || { cameraCls: 200, tablePose: 120, ballDet: 150 };
+      if (el.trainReadyCameraLbl) el.trainReadyCameraLbl.textContent = `${sum.approved || 0} / ${tg.cameraCls || 200}`;
+      if (el.trainReadyCameraBar) el.trainReadyCameraBar.style.width = `${rPct.cameraCls || 0}%`;
+      const tblDone = (sum.approvedTableQuads || 0) + Math.min(40, sum.approvedNegativeFrames || 0);
+      if (el.trainReadyTableLbl) el.trainReadyTableLbl.textContent = `${tblDone} / ${tg.tablePose || 120}`;
+      if (el.trainReadyTableBar) el.trainReadyTableBar.style.width = `${rPct.tablePose || 0}%`;
+      if (el.trainReadyBallLbl) el.trainReadyBallLbl.textContent = `${sum.approvedBallPoints || 0} / ${tg.ballDet || 150}`;
+      if (el.trainReadyBallBar) el.trainReadyBallBar.style.width = `${rPct.ballDet || 0}%`;
+    }
+    if (cm) {
+      const paintCard = (node, info, fallbackTxt) => {
+        if (!node || !info) return;
+        if (info.ready) {
+          node.textContent = `✅ 已接管 (${info.sizeMb}MB)`;
+          node.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-400/50';
+        } else {
+          node.textContent = fallbackTxt;
+          node.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700';
+        }
+      };
+      paintCard(el.onnxStatusCameraCls, cm.cameraCls, '內建硬閘門');
+      paintCard(el.onnxStatusTablePose, cm.tablePose, '內建色彩+幾何');
+      paintCard(el.onnxStatusBallTrack, cm.ballTrack, '內建物理球軌');
+    }
+  }
+
+  function renderTrainingSampleList() {
+    if (!el.trainSampleList) return;
+    const list = state.training.samples || [];
+    if (!list.length) {
+      el.trainSampleList.innerHTML = `<div class="text-slate-400 text-center py-8 leading-relaxed">目前「${state.training.statusFilter === 'pending' ? '待把關' : state.training.statusFilter === 'approved' ? '已核准' : '全部'}」清單無樣本。<br/>點上方「⚡ 從本場自動收割預分類」立即開始！</div>`;
+      return;
+    }
+    el.trainSampleList.innerHTML = list.map((s) => {
+      const active = s.id === state.training.selectedId;
+      const cm = TRAIN_CAT_META[s.category] || TRAIN_CAT_META.main_table_play;
+      const stDot = s.status === 'approved' ? '✅' : (s.status === 'rejected' ? '❌' : '⏳');
+      return `
+        <button type="button" class="train-sample-item w-full text-left flex items-center gap-2 p-1.5 rounded-lg border transition cursor-pointer ${active ? 'bg-fuchsia-500/20 border-fuchsia-400' : 'bg-slate-950/75 border-slate-800 hover:border-slate-600'}" data-sid="${escapeHtml(s.id)}">
+          <img src="${escapeHtml(s.imageUrl)}" alt="" loading="lazy" class="w-16 h-10 object-cover rounded bg-black shrink-0" />
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-1">
+              <span class="px-1.5 py-0.2 rounded border text-[10px] font-bold ${cm.badgeCls}">${cm.label}</span>
+              <span class="text-[10px] font-mono text-slate-400">${stDot} ${Math.round((s.aiConfidence || 0) * 100)}%</span>
+            </div>
+            <div class="text-[10px] text-slate-300 truncate mt-0.5">${escapeHtml(s.sourceTitle || s.sourceProjectId || '比賽樣本')} · ${formatTime(s.timestampSec || 0)}</div>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function selectTrainingSample(sampleId) {
+    state.training.selectedId = sampleId;
+    renderTrainingSampleList();
+    const s = getSelectedTrainingSample();
+    if (!s) {
+      if (el.trainCurTitle) el.trainCurTitle.textContent = '尚未選取待把關樣本';
+      if (el.trainCurStatusBadge) el.trainCurStatusBadge.textContent = '--';
+      if (el.trainCanvasEmpty) el.trainCanvasEmpty.classList.remove('hidden');
+      drawTrainingReviewCanvas();
+      return;
+    }
+    if (el.trainCanvasEmpty) el.trainCanvasEmpty.classList.add('hidden');
+    if (el.trainCurTitle) {
+      const cm = TRAIN_CAT_META[s.category] || TRAIN_CAT_META.main_table_play;
+      el.trainCurTitle.textContent = `${cm.label} ｜ ${s.sourceTitle || s.sourceProjectId || ''} (${formatTime(s.timestampSec || 0)})`;
+    }
+    if (el.trainCurNote) {
+      el.trainCurNote.textContent = s.aiNote || '拖曳紫色 4 角修正球桌、單擊畫面標記白球，按 Enter 核准跳下一張！';
+    }
+    if (el.trainCurStatusBadge) {
+      el.trainCurStatusBadge.textContent = s.status === 'approved' ? '✅ 已核准' : (s.status === 'rejected' ? '❌ 已排除' : '⏳ 待把關');
+      el.trainCurStatusBadge.className = s.status === 'approved'
+        ? 'px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+        : 'px-2 py-0.5 rounded text-[10px] font-mono bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-500/40';
+    }
+    // Highlight current category button
+    document.querySelectorAll('.train-cat-set-btn').forEach((btn) => {
+      const act = btn.dataset.cat === s.category;
+      btn.classList.toggle('ring-2', act);
+      btn.classList.toggle('ring-white', act);
+    });
+    if (state.training.imgUrlLoaded !== s.imageUrl) {
+      const img = new Image();
+      img.onload = () => {
+        state.training.imgObj = img;
+        state.training.imgUrlLoaded = s.imageUrl;
+        drawTrainingReviewCanvas();
+      };
+      img.src = s.imageUrl;
+    } else {
+      drawTrainingReviewCanvas();
+    }
+  }
+
+  function getTrainingCanvasRenderRect(cw, ch) {
+    const img = state.training.imgObj;
+    if (!img || !img.naturalWidth || !img.naturalHeight) return { ox: 0, oy: 0, rw: cw, rh: ch };
+    const ir = img.naturalWidth / img.naturalHeight;
+    const cr = cw / Math.max(1, ch);
+    if (cr > ir) {
+      const rh = ch;
+      const rw = ch * ir;
+      return { ox: (cw - rw) * 0.5, oy: 0, rw, rh };
+    }
+    const rw = cw;
+    const rh = cw / ir;
+    return { ox: 0, oy: (ch - rh) * 0.5, rw, rh };
+  }
+
+  function drawTrainingReviewCanvas() {
+    const cv = el.trainingReviewCanvas;
+    if (!cv) return;
+    const rect = cv.getBoundingClientRect();
+    const cw = Math.max(320, Math.round(rect.width || 640));
+    const ch = Math.max(180, Math.round(rect.height || 360));
+    if (cv.width !== cw || cv.height !== ch) {
+      cv.width = cw;
+      cv.height = ch;
+    }
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, cw, ch);
+
+    const s = getSelectedTrainingSample();
+    if (!s || !state.training.imgObj) return;
+    const vr = getTrainingCanvasRenderRect(cw, ch);
+    ctx.drawImage(state.training.imgObj, vr.ox, vr.oy, vr.rw, vr.rh);
+
+    // Draw 4-corner purple table quad + net line if main_table_play
+    if (s.category === 'main_table_play' && Array.isArray(s.tableQuad) && s.tableQuad.length === 4) {
+      const pts = s.tableQuad.map((p) => [vr.ox + p[0] * vr.rw, vr.oy + p[1] * vr.rh]);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(217, 70, 239, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Net line
+      const nl = (Array.isArray(s.netLine) && s.netLine.length === 2)
+        ? s.netLine
+        : [[(s.tableQuad[0][0] + s.tableQuad[1][0]) * 0.5, (s.tableQuad[0][1] + s.tableQuad[1][1]) * 0.5], [(s.tableQuad[3][0] + s.tableQuad[2][0]) * 0.5, (s.tableQuad[3][1] + s.tableQuad[2][1]) * 0.5]];
+      ctx.beginPath();
+      ctx.moveTo(vr.ox + nl[0][0] * vr.rw, vr.oy + nl[0][1] * vr.rh);
+      ctx.lineTo(vr.ox + nl[1][0] * vr.rw, vr.oy + nl[1][1] * vr.rh);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      const cLbls = ['①', '②', '③', '④'];
+      pts.forEach((pt, idx) => {
+        ctx.beginPath();
+        ctx.arc(pt[0], pt[1], state.training.dragCornerIdx === idx ? 10 : 8, 0, Math.PI * 2);
+        ctx.fillStyle = state.training.dragCornerIdx === idx ? '#34d399' : '#f0abfc';
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.font = '700 10px sans-serif';
+        ctx.fillStyle = '#0f172a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cLbls[idx], pt[0], pt[1]);
+      });
+      ctx.restore();
+    }
+
+    // Draw ball marker if present
+    if (s.category === 'main_table_play' && Array.isArray(s.ballPoint) && s.ballPoint.length === 2) {
+      const bx = vr.ox + s.ballPoint[0] * vr.rw;
+      const by = vr.oy + s.ballPoint[1] * vr.rh;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(bx, by, 10, 0, Math.PI * 2);
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(bx, by, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.font = '700 10px sans-serif';
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText('🏓 球', bx + 13, by - 4);
+      ctx.restore();
+    }
+  }
+
+  async function loadTrainingFactory(preserveSelection = false) {
+    try {
+      const url = `/api/training/samples?status=${encodeURIComponent(state.training.statusFilter)}&category=${encodeURIComponent(state.training.categoryFilter)}&limit=100`;
+      const resp = await fetch(url);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      state.training.summary = data.summary || null;
+      state.training.customModels = data.customModels || null;
+      state.training.samples = data.samples || [];
+      renderTrainingSummaryUI();
+      renderTrainingSampleList();
+      if (preserveSelection && state.training.selectedId && state.training.samples.some((x) => x.id === state.training.selectedId)) {
+        selectTrainingSample(state.training.selectedId);
+      } else if (state.training.samples.length) {
+        selectTrainingSample(state.training.samples[0].id);
+      } else {
+        selectTrainingSample(null);
+      }
+    } catch (_) {}
+  }
+
+  async function patchTrainingSample(sampleId, patch, { advanceNext = false } = {}) {
+    try {
+      const resp = await fetch(`/api/training/samples/${encodeURIComponent(sampleId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || '更新訓練樣本失敗');
+      }
+      const data = await resp.json();
+      if (data.summary) state.training.summary = data.summary;
+      const idx = state.training.samples.findIndex((x) => x.id === sampleId);
+      if (idx >= 0 && data.sample) {
+        state.training.samples[idx] = data.sample;
+      }
+      renderTrainingSummaryUI();
+      if (advanceNext) {
+        if (state.training.statusFilter === 'pending') {
+          state.training.samples = state.training.samples.filter((x) => x.id !== sampleId);
+          renderTrainingSampleList();
+          selectTrainingSample(state.training.samples[0]?.id || null);
+        } else {
+          const nextItem = state.training.samples[idx + 1] || state.training.samples[0];
+          renderTrainingSampleList();
+          selectTrainingSample(nextItem?.id || null);
+        }
+      } else {
+        renderTrainingSampleList();
+        selectTrainingSample(sampleId);
+      }
+      return data.sample;
+    } catch (err) {
+      showToast(`樣本更新失敗：${err.message}`, 'error');
+      return null;
+    }
+  }
+
+  function bindTrainingFactoryEvents() {
+    // Status filter pills
+    document.querySelectorAll('.train-status-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.training.statusFilter = btn.dataset.status || 'pending';
+        document.querySelectorAll('.train-status-btn').forEach((b) => {
+          const act = b.dataset.status === state.training.statusFilter;
+          b.className = act
+            ? 'train-status-btn px-2 py-1 rounded-md bg-fuchsia-600 text-white font-bold cursor-pointer'
+            : 'train-status-btn px-2 py-1 rounded-md text-slate-400 hover:text-white cursor-pointer';
+        });
+        loadTrainingFactory(false);
+      });
+    });
+    if (el.trainCategoryFilter) {
+      el.trainCategoryFilter.addEventListener('change', () => {
+        state.training.categoryFilter = el.trainCategoryFilter.value || 'all';
+        loadTrainingFactory(false);
+      });
+    }
+    if (el.trainSampleList) {
+      el.trainSampleList.addEventListener('click', (e) => {
+        const item = e.target.closest('.train-sample-item');
+        if (item && item.dataset.sid) selectTrainingSample(item.dataset.sid);
+      });
+    }
+
+    // 1-Click 4-Category Re-Classification
+    document.querySelectorAll('.train-cat-set-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const s = getSelectedTrainingSample();
+        if (!s) return;
+        const newCat = btn.dataset.cat;
+        const patch = { category: newCat };
+        if (newCat === 'main_table_play' && (!s.tableQuad || s.tableQuad.length !== 4)) {
+          patch.tableQuad = [[0.28, 0.42], [0.72, 0.42], [0.76, 0.66], [0.24, 0.66]];
+        }
+        await patchTrainingSample(s.id, patch);
+      });
+    });
+
+    if (el.btnTrainClearBall) {
+      el.btnTrainClearBall.addEventListener('click', async () => {
+        const s = getSelectedTrainingSample();
+        if (!s) return;
+        await patchTrainingSample(s.id, { clearBall: true });
+        showToast('🚫 已標記此幀無球（有助於教模型不亂抓假球）', 'info');
+      });
+    }
+
+    if (el.btnTrainApproveNext) {
+      el.btnTrainApproveNext.addEventListener('click', async () => {
+        const s = getSelectedTrainingSample();
+        if (!s) { showToast('目前沒有可核准的樣本', 'warn'); return; }
+        await patchTrainingSample(s.id, { status: 'approved' }, { advanceNext: true });
+      });
+    }
+
+    if (el.btnTrainDeleteSample) {
+      el.btnTrainDeleteSample.addEventListener('click', async () => {
+        const s = getSelectedTrainingSample();
+        if (!s) return;
+        try {
+          const resp = await fetch(`/api/training/samples/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (data.summary) state.training.summary = data.summary;
+            state.training.samples = state.training.samples.filter((x) => x.id !== s.id);
+            renderTrainingSummaryUI();
+            renderTrainingSampleList();
+            selectTrainingSample(state.training.samples[0]?.id || null);
+            showToast('🗑️ 已刪除此樣本', 'info');
+          }
+        } catch (_) {}
+      });
+    }
+
+    // Harvest 24 diverse pre-classified frames from current project
+    if (el.btnTrainHarvest) {
+      el.btnTrainHarvest.addEventListener('click', async () => {
+        if (!state.projectId) {
+          showToast('請先分析或載入一場含有本機影片的比賽，才能自動收割訓練樣本！', 'warn');
+          return;
+        }
+        const orig = el.btnTrainHarvest.innerHTML;
+        el.btnTrainHarvest.disabled = true;
+        el.btnTrainHarvest.textContent = '⚡ AI 正在自動收割並預分類中...';
+        try {
+          const resp = await fetch(`/api/training/harvest/${encodeURIComponent(state.projectId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maxSamples: 24 })
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || '收割失敗');
+          showToast(`⚡ 已自動收割並預分類 ${data.harvested || 0} 張訓練樣本（球桌＋特寫負樣本），請在下方快速把關！`, 'success');
+          await loadTrainingFactory(false);
+        } catch (err) {
+          showToast(`收割失敗：${err.message}`, 'error');
+        } finally {
+          el.btnTrainHarvest.disabled = false;
+          el.btnTrainHarvest.innerHTML = orig;
+        }
+      });
+    }
+
+    // Capture current playback frame directly into dataset
+    if (el.btnTrainCaptureNow) {
+      el.btnTrainCaptureNow.addEventListener('click', async () => {
+        if (!state.projectId) {
+          showToast('請先載入一場比賽影片再擷取畫面', 'warn');
+          return;
+        }
+        try {
+          const resp = await fetch(`/api/training/capture-frame/${encodeURIComponent(state.projectId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              t: +state.currentTime.toFixed(2),
+              category: 'main_table_play',
+              status: 'pending',
+              tableQuad: state.tableQuad || null
+            })
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || '擷取失敗');
+          showToast(`📸 已擷取 ${formatTime(state.currentTime)} 畫面進入待把關清單！`, 'success');
+          await loadTrainingFactory(false);
+        } catch (err) {
+          showToast(`擷取失敗：${err.message}`, 'error');
+        }
+      });
+    }
+
+    // Optional VLM 6-frame collage batch pre-verification
+    if (el.btnTrainVlmPreverify) {
+      el.btnTrainVlmPreverify.addEventListener('click', async () => {
+        const orig = el.btnTrainVlmPreverify.innerHTML;
+        el.btnTrainVlmPreverify.disabled = true;
+        el.btnTrainVlmPreverify.textContent = '🤖 大模型 6 合 1 預審中...';
+        try {
+          const resp = await fetch('/api/training/vlm-preverify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maxItems: 6 })
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || '大模型預審失敗');
+          if (data.llmConfig) { state.llmConfig = data.llmConfig; renderLLMHeaderAndModal(true); }
+          showToast(`🤖 大模型已完成 ${data.verified || 0} 張樣本的分類預審！請點選快速放行。`, 'success');
+          await loadTrainingFactory(true);
+        } catch (err) {
+          showToast(`大模型預審：${err.message}`, 'warn');
+        } finally {
+          el.btnTrainVlmPreverify.disabled = false;
+          el.btnTrainVlmPreverify.innerHTML = orig;
+        }
+      });
+    }
+
+    // 1-Click Batch Approve High-Confidence Pending Samples
+    if (el.btnTrainBatchApprove) {
+      el.btnTrainBatchApprove.addEventListener('click', async () => {
+        try {
+          const resp = await fetch('/api/training/batch-approve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ minConfidence: 0.80 })
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || '批次核准失敗');
+          showToast(`✅ 已一鍵批次核准 ${data.approvedCount || 0} 張高信心樣本！`, 'success');
+          await loadTrainingFactory(false);
+        } catch (err) {
+          showToast(`批次核准失敗：${err.message}`, 'error');
+        }
+      });
+    }
+
+    // Export YOLO + Colab GPU Training ZIP
+    if (el.btnTrainExportZip) {
+      el.btnTrainExportZip.addEventListener('click', () => {
+        const approved = state.training.summary?.approved || 0;
+        const incPend = approved === 0 ? 'true' : 'false';
+        window.location.href = `/api/training/export-zip?include_pending=${incPend}`;
+        showToast(
+          approved > 0
+            ? `📦 正在下載含 ${approved} 張核准樣本＋免費 Colab GPU 一鍵腳本 (.ipynb) 的訓練包！`
+            : '📦 正在下載訓練包＋Colab 一鍵訓練腳本（已暫時包含待把關樣本供測試）',
+          'success'
+        );
+      });
+    }
+
+    // Upload User-Trained .onnx Directly into SpinLab Pro
+    document.querySelectorAll('.btn-upload-onnx').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.training.uploadSlot = btn.dataset.slot || 'camera_cls';
+        if (el.onnxUploadInput) el.onnxUploadInput.click();
+      });
+    });
+    if (el.onnxUploadInput) {
+      el.onnxUploadInput.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        const fd = new FormData();
+        fd.append('file', file);
+        try {
+          const resp = await fetch(`/api/training/upload-onnx?slot=${encodeURIComponent(state.training.uploadSlot)}`, {
+            method: 'POST',
+            body: fd
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || '模型匯入失敗');
+          if (data.customModels) {
+            state.training.customModels = data.customModels;
+            renderTrainingSummaryUI();
+          }
+          showToast(data.message || '✅ 自訓 ONNX 模型匯入成功！', 'success');
+        } catch (err) {
+          showToast(`匯入 ONNX 失敗：${err.message}`, 'error');
+        }
+      });
+    }
+
+    // Interactive Review Canvas: Drag 4 Purple Table Corners OR Click to Mark True Ball Point!
+    if (el.trainingReviewCanvas) {
+      const ptToNorm = (e) => {
+        const rect = el.trainingReviewCanvas.getBoundingClientRect();
+        const px = (e.clientX - rect.left) * (el.trainingReviewCanvas.width / Math.max(1, rect.width));
+        const py = (e.clientY - rect.top) * (el.trainingReviewCanvas.height / Math.max(1, rect.height));
+        const vr = getTrainingCanvasRenderRect(el.trainingReviewCanvas.width, el.trainingReviewCanvas.height);
+        return {
+          x: Math.max(0, Math.min(1, (px - vr.ox) / Math.max(1, vr.rw))),
+          y: Math.max(0, Math.min(1, (py - vr.oy) / Math.max(1, vr.rh))),
+          px, py, vr
+        };
+      };
+      el.trainingReviewCanvas.addEventListener('pointerdown', async (e) => {
+        const s = getSelectedTrainingSample();
+        if (!s || s.category !== 'main_table_play') return;
+        const pt = ptToNorm(e);
+        if (Array.isArray(s.tableQuad) && s.tableQuad.length === 4) {
+          let hit = -1, bestPx = 22;
+          s.tableQuad.forEach((c, idx) => {
+            const cx = pt.vr.ox + c[0] * pt.vr.rw;
+            const cy = pt.vr.oy + c[1] * pt.vr.rh;
+            const d = Math.hypot(cx - pt.px, cy - pt.py);
+            if (d < bestPx) { bestPx = d; hit = idx; }
+          });
+          if (hit >= 0) {
+            state.training.dragCornerIdx = hit;
+            s.tableQuad[hit] = [+pt.x.toFixed(4), +pt.y.toFixed(4)];
+            drawTrainingReviewCanvas();
+            return;
+          }
+        }
+        // Not grabbing a table corner -> Click marks true ball coordinate!
+        s.ballPoint = [+pt.x.toFixed(4), +pt.y.toFixed(4)];
+        drawTrainingReviewCanvas();
+        await patchTrainingSample(s.id, { ballPoint: s.ballPoint });
+      });
+      el.trainingReviewCanvas.addEventListener('pointermove', (e) => {
+        if (state.training.dragCornerIdx < 0) return;
+        const s = getSelectedTrainingSample();
+        if (!s || !Array.isArray(s.tableQuad)) return;
+        const pt = ptToNorm(e);
+        s.tableQuad[state.training.dragCornerIdx] = [+pt.x.toFixed(4), +pt.y.toFixed(4)];
+        drawTrainingReviewCanvas();
+      });
+      window.addEventListener('pointerup', async () => {
+        if (state.training.dragCornerIdx < 0) return;
+        const s = getSelectedTrainingSample();
+        state.training.dragCornerIdx = -1;
+        drawTrainingReviewCanvas();
+        if (s && Array.isArray(s.tableQuad) && s.tableQuad.length === 4) {
+          await patchTrainingSample(s.id, { tableQuad: s.tableQuad });
+        }
+      });
+    }
+
+    // Fast Enter Shortcut when inside AI Training Factory tab: Approve & Jump Next!
+    window.addEventListener('keydown', (e) => {
+      if (!state.training.activeTab) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+      if (e.key === 'Enter') {
+        const s = getSelectedTrainingSample();
+        if (s) {
+          e.preventDefault();
+          patchTrainingSample(s.id, { status: 'approved' }, { advanceNext: true });
+        }
+      }
+    });
+  }
+
+  // ==========================================
+  // 16. INIT (Clean Real-Analysis Launch — SpinLab Pro 5.0)
   // ==========================================
   window.addEventListener('DOMContentLoaded', async () => {
     if (window.lucide && typeof window.lucide.createIcons === 'function') {
       window.lucide.createIcons();
     }
     bindEvents();
+    bindTrainingFactoryEvents();
     updatePureDuelUI();
     updatePerspectiveUI();
     switchStageVisibility('empty');
@@ -5282,5 +6052,6 @@
     try { await loadHealthAndTeachingMemory(); } catch (_) {}
     try { await loadWttCatalog(); } catch (_) {}
     try { await loadSavedProjects(); } catch (_) {}
+    try { await loadTrainingFactory(); } catch (_) {}
   });
 })();

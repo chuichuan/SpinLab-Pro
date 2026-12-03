@@ -37,6 +37,7 @@ from analyzer import (
     map_point_to_zone,
 )
 from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
+from custom_models import get_custom_models_status, reload_custom_models
 from demo_generator import ensure_wtt_demo_video
 from hw_scheduler import detect_hardware_profile
 from llm_copilot import (
@@ -48,9 +49,11 @@ from llm_copilot import (
     vlm_calibrate_match_opening,
     vlm_review_rally_collage,
 )
-from paths import get_bundle_dir, get_data_dir, is_frozen, setup_bundled_binaries
+from paths import get_bundle_dir, get_data_dir, get_models_dir, is_frozen, setup_bundled_binaries
 from player_identity import (
+    detect_match_format,
     load_teaching_memory,
+    resolve_match_servers,
     save_handedness_teaching,
     save_table_prior_teaching,
 )
@@ -61,13 +64,30 @@ from table_tracker import (
     quad_to_roi,
     sample_table_color_prior,
 )
+from training_factory import (
+    add_training_sample_from_frame,
+    batch_approve_high_confidence,
+    build_training_dataset_zip,
+    delete_training_sample,
+    get_dataset_summary,
+    get_training_dir,
+    harvest_training_samples_from_project,
+    list_training_samples,
+    update_training_sample,
+    vlm_batch_preverify_pending_samples,
+)
 from video_cutter import (
     SHOT_CATEGORY_META,
     build_categorized_zip_bundle,
     export_single_rally_clip,
     get_category_mp4_path,
 )
-from wtt_catalog import get_curated_matches, search_wtt_youtube
+from wtt_catalog import (
+    MATCH_SEARCH_PRESETS,
+    get_curated_matches,
+    search_table_tennis_youtube,
+    search_wtt_youtube,
+)
 
 setup_bundled_binaries()
 
@@ -87,7 +107,7 @@ WTT_DEMO_MP4 = VIDEOS_DIR / "wtt_demo_broadcast_v31.mp4"
 PROJECTS_INDEX_FILE = ANALYSES_DIR / "projects_index.json"
 PROJECTS_LOCK = threading.Lock()
 
-app = FastAPI(title="SpinLab Pro 4.1 — AI 桌球動態四點球桌・每局並行・9 技即時戰況・選配超省 Token 大模型複核", version="4.1.0")
+app = FastAPI(title="SpinLab Pro 5.0 — 特寫防假球閘門・雙打4人與ITTF發球輪轉・AI訓練AI收集工廠・全網台灣各級賽事雷達", version="5.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -414,15 +434,47 @@ class AnalyzeVideoRequest(BaseModel):
 
 
 class TeachActionRequest(BaseModel):
-    action: str  # "set_handedness" | "swap_sides" | "set_table_quad" | "mark_non_table"
+    action: str  # "set_handedness" | "swap_sides" | "set_table_quad" | "mark_non_table" | "set_first_server" | "set_match_format"
     player: Optional[str] = None  # "A" | "B"
     hand: Optional[str] = None  # "left" | "right"
     scope: Optional[str] = "game"  # "rally" | "game" | "from_rally" | "all"
     rallyId: Optional[int] = None
     gameNum: Optional[int] = None
+    firstServer: Optional[str] = None  # "A" | "B"
+    matchFormat: Optional[str] = None  # "singles" | "doubles"
     quad: Optional[List[List[float]]] = None  # [[tl_x,tl_y],[tr_x,tr_y],[br_x,br_y],[bl_x,bl_y]]
     t: Optional[float] = None
     remember: bool = True
+
+
+class TrainingHarvestRequest(BaseModel):
+    maxSamples: int = 24
+
+
+class TrainingCaptureFrameRequest(BaseModel):
+    t: float = 0.0
+    category: str = "main_table_play"
+    status: str = "approved"
+    tableQuad: Optional[List[List[float]]] = None
+    ballPoint: Optional[List[float]] = None
+    aiNote: str = ""
+
+
+class TrainingSampleUpdateRequest(BaseModel):
+    category: Optional[str] = None
+    status: Optional[str] = None  # "pending" | "approved" | "rejected"
+    tableQuad: Optional[List[List[float]]] = None
+    ballPoint: Optional[List[float]] = None
+    clearBall: bool = False
+    aiNote: Optional[str] = None
+
+
+class TrainingBatchApproveRequest(BaseModel):
+    minConfidence: float = 0.80
+
+
+class TrainingVlmPreverifyRequest(BaseModel):
+    maxItems: int = 6
 
 
 class LLMConfigUpdateRequest(BaseModel):
@@ -489,7 +541,7 @@ async def notify_ui_ready(request: Request):
 def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
-        return HTMLResponse("<h1>SpinLab Pro 4.1 Frontend Not Found</h1>", status_code=404)
+        return HTMLResponse("<h1>SpinLab Pro 5.0 Frontend Not Found</h1>", status_code=404)
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
@@ -499,15 +551,19 @@ def health_check():
     hw = detect_hardware_profile()
     mem = load_teaching_memory(CACHE_DIR)
     llm_masked = mask_llm_config(load_llm_config(CACHE_DIR))
+    custom_ms = get_custom_models_status()
+    train_sum = get_dataset_summary(CACHE_DIR)
     return {
         "status": "ok",
-        "version": "4.1.0",
+        "version": "5.0.0",
         "desktopFrozen": is_frozen(),
         "uiReady": UI_READY_EVENT.is_set(),
         "ffmpegAvailable": shutil.which("ffmpeg") is not None,
         "jsRuntimeAvailable": any(shutil.which(x) is not None for x in ("qjs", "qjs.exe", "deno", "deno.exe", "node", "node.exe")),
         "poseModelReady": ms["poseModelReady"],
         "handModelReady": ms["handModelReady"],
+        "customModels": custom_ms,
+        "trainingSummary": train_sum,
         "hardware": hw,
         "llmCopilot": {
             "enabled": llm_masked["enabled"],
@@ -523,14 +579,13 @@ def health_check():
         },
         "dataDir": str(CACHE_DIR),
         "engines": [
-            "Dynamic Per-Frame 4-Corner Table Quad + Center Net + Perspective Homography Tracker",
+            "Hard Closeup / Non-Table Gate (Wooden-Floor Safe Face Filter -> ZERO Fake Balls on Player Shots)",
+            "Dynamic Per-Frame 4-Corner Table Quad + Auto-Drop-In Custom ONNX (camera_cls / table_pose / ball_tracknet)",
+            "Doubles 4-Player Tracking (A1/A2 vs B1/B2) + ITTF Singles & Doubles Serve-Rotation State Machine",
+            "AI-Trains-AI Active Learning Collector + Human Gatekeeper Workbench + 1-Click Free Colab GPU Exporter",
+            "All-Web Multi-Tier Table Tennis Match Radar (Taiwan Elementary/Youth/Club/Doubles/Team/WTT)",
             "Cut Pure-Table FIRST + Parallel Multi-Thread Per-Game Scheduler (Auto CPU/CUDA/DirectML)",
-            "Physics-Continuous Zero-Spaghetti 25fps Ball + Air-Corridor Gated Bounce & Spin Tracker",
-            "Visibility-Normalized Unbiased Dominant-Hand Detector (Zero Side-Camera Occlusion Bias)",
-            "9-Technique Skeleton+Physics FH/BH Stroke Classifier (發/擰/撕/拉/殺/切/削/挑/防)",
-            "ITTF Side-Swap Rules (End-of-Game & Deciding-Game 5-Pt) + Jersey Re-ID Player Identity",
-            "Interactive User AI Teaching & Persistent Memory (4-Corner Table, Handedness, Side-Swap, Non-Table)",
-            "Optional Ultra-Low-Token Cloud / Local Ollama VLM & LLM Hybrid Co-Pilot (Default OFF = 0 Token)",
+            "9-Technique Skeleton+Physics FH/BH Stroke Classifier + Optional 0-Token-Default VLM/LLM Co-Pilot",
         ],
     }
 
@@ -579,16 +634,17 @@ def api_wtt_catalog(
     q: str = "",
 ):
     items = get_curated_matches(category=category, format_filter=format, taiwan_only=taiwan_only, query=q)
-    return {"count": len(items), "matches": items}
+    return {"count": len(items), "matches": items, "presets": MATCH_SEARCH_PRESETS}
 
 
 @app.get("/api/wtt/search")
-def api_wtt_search(q: str = "", limit: int = 10):
+@app.get("/api/matches/search")
+def api_wtt_search(q: str = "", tier: str = "all", limit: int = 12):
     try:
-        items = search_wtt_youtube(q, limit=limit)
-        return {"count": len(items), "matches": items}
+        items = search_table_tennis_youtube(q, tier=tier, limit=limit)
+        return {"count": len(items), "tier": tier, "matches": items, "presets": MATCH_SEARCH_PRESETS}
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"YouTube 搜尋失敗：{exc}") from exc
+        raise HTTPException(status_code=500, detail=f"YouTube 全網桌球賽事搜尋失敗：{exc}") from exc
 
 
 @app.post("/api/youtube/prescan")
@@ -672,7 +728,7 @@ def api_youtube_download_analyze(req: YouTubeDownloadAnalyzeRequest):
             )
             return {"cached": True, "autoRemembered": True, "result": cached}
 
-    jid = _create_job("正在下載 YouTube 高畫質影片並啟動 v4.0 先切純球桌 → 每局多線並行深度分析...")
+    jid = _create_job("正在下載 YouTube 高畫質影片並啟動 v5.0 防特寫球桌閘門 → 先切純球桌 → 每局並行深度分析...")
 
     def worker():
         try:
@@ -966,7 +1022,7 @@ def stream_uploaded_video(video_id: str, request: Request):
 @app.post("/api/analyze/video")
 def api_analyze_video(req: AnalyzeVideoRequest):
     path = _resolve_video_path(req.videoId)
-    jid = _create_job("啟動 SpinLab Pro 4.0（四點球桌鎖定 → 先切純球桌 → 每局多線並行球軌/骨架/9技動作 → AI 戰略教練）...")
+    jid = _create_job("啟動 SpinLab Pro 5.0（防特寫 0 假球閘門 → 先切純球桌 → 每局並行球軌/4人骨架/9技動作 → ITTF發球輪轉 → AI戰略教練）...")
 
     def worker():
         try:
@@ -1275,17 +1331,22 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
                 elif s.get("player") == "B":
                     s["player"] = "A"
 
-        # Swap A <-> B in poseTimeline & strokeEvents for affected rallies
+        # Swap A <-> B (and A2 <-> B2 for doubles!) in poseTimeline & strokeEvents for affected rallies
         for pf in (pose_res.get("poseTimeline") or []):
             if int(pf.get("rallyId") or -1) in target_rids:
                 pf["sidesSwapped"] = not bool(pf.get("sidesSwapped", False))
                 pls = pf.get("players") or {}
                 pa, pb = pls.get("A"), pls.get("B")
+                pa2, pb2 = pls.get("A2"), pls.get("B2")
                 new_pls: Dict[str, Any] = {}
                 if pb is not None:
                     new_pls["A"] = pb
                 if pa is not None:
                     new_pls["B"] = pa
+                if pb2 is not None:
+                    new_pls["A2"] = pb2
+                if pa2 is not None:
+                    new_pls["B2"] = pa2
                 pf["players"] = new_pls
 
         for st in (res.get("strokeEvents") or []):
@@ -1307,8 +1368,9 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
         new_roi = quad_to_roi(clean_quad)
         new_net = default_net_from_quad(clean_quad, orient)
 
-        # Sample real CIE-Lab color surface prior from the local video frame so future tracking locks instantly!
+        # Sample real CIE-Lab color surface prior AND auto-record a gold approved sample into AI Training Factory!
         prior_obj: Dict[str, Any] = {"quad": clean_quad, "roi": new_roi}
+        saved_train_sample = False
         if vpath and vpath.exists():
             cap = cv2.VideoCapture(str(vpath))
             if cap.isOpened():
@@ -1318,6 +1380,23 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
                 cap.release()
                 if ok_f and frame_bgr is not None:
                     prior_obj = sample_table_color_prior(frame_bgr, clean_quad)
+                    try:
+                        add_training_sample_from_frame(
+                            CACHE_DIR,
+                            frame_bgr,
+                            category="main_table_play",
+                            status="approved",
+                            source_project_id=entry["projectId"],
+                            source_title=str(res.get("videoName") or entry.get("title") or entry["projectId"]),
+                            timestamp_sec=float(req.t or 0.0),
+                            table_quad=clean_quad,
+                            net_line=new_net,
+                            ai_confidence=1.0,
+                            ai_note="🎓 來自「四點球桌手動修正教學」黃金核准樣本",
+                        )
+                        saved_train_sample = True
+                    except Exception:
+                        pass
 
         if req.remember:
             src_key = f"yt_{entry['youtubeId']}" if entry.get("youtubeId") else (f"up_{entry['videoId']}" if entry.get("videoId") else entry["projectId"])
@@ -1341,7 +1420,8 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
             ]
         _recompute_zones_and_analytics(res)
         lab_hint = f"（已取樣桌面色彩 Lab={prior_obj['labMean']}）" if prior_obj.get("labMean") else ""
-        message = f"🎓 已學會球桌四點位置！{lab_hint}已套用透視校正並重新計算全部落點區。"
+        tr_hint = "並自動收錄進「AI 訓練工廠」黃金樣本！" if saved_train_sample else ""
+        message = f"🎓 已學會球桌四點位置！{lab_hint}已套用透視校正、重算全部落點區{tr_hint}"
 
     elif action == "mark_non_table":
         if req.rallyId is None:
@@ -1365,8 +1445,111 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
         res["bounceEvents"] = [b for b in (res.get("bounceEvents") or []) if int(b.get("rallyId") or -1) != rid_del]
         res["impactEvents"] = [im for im in (res.get("impactEvents") or []) if int(im.get("rallyId") or -1) != rid_del]
         res["strokeEvents"] = [st for st in (res.get("strokeEvents") or []) if int(st.get("rallyId") or -1) != rid_del]
+        saved_neg = False
+        if vpath and vpath.exists():
+            try:
+                t_mid = 0.5 * (float(r0.get("start", 0.0)) + float(r0.get("end", 0.0)))
+                cap = cv2.VideoCapture(str(vpath))
+                if cap.isOpened():
+                    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t_mid) * 1000.0)
+                    ok_f, frame_bgr = cap.read()
+                    cap.release()
+                    if ok_f and frame_bgr is not None:
+                        add_training_sample_from_frame(
+                            CACHE_DIR,
+                            frame_bgr,
+                            category="closeup_player",
+                            status="approved",
+                            source_project_id=entry["projectId"],
+                            source_title=str(res.get("videoName") or entry.get("title") or entry["projectId"]),
+                            timestamp_sec=t_mid,
+                            ai_confidence=1.0,
+                            ai_note=f"🎓 來自「標記非主球桌（回合 #{rid_del}）」黃金負樣本（無球桌／無球）",
+                        )
+                        saved_neg = True
+            except Exception:
+                pass
         _recompute_zones_and_analytics(res)
-        message = f"🎓 已將回合 #{rid_del} 標記為非主球桌並移出統計與純對決列表。"
+        neg_hint = "，並已自動存成「AI 訓練工廠」無球負樣本！" if saved_neg else "。"
+        message = f"🎓 已將回合 #{rid_del} 標記為非主球桌並移出統計與純對決列表{neg_hint}"
+
+    elif action == "set_first_server":
+        rallies = res.get("rallies") or []
+        g_target = req.gameNum
+        if g_target is None and req.rallyId is not None:
+            for r in rallies:
+                if int(r["id"]) == int(req.rallyId):
+                    g_target = int(r.get("gameNum") or 1)
+                    break
+        g_target = int(g_target or 1)
+        cur_rot = res.get("serveRotation") or {}
+        cur_first_map = dict(cur_rot.get("firstServerByGame") or {})
+        existing_srv = str(cur_first_map.get(str(g_target)) or "A").upper()
+        new_srv = (req.firstServer or req.player or ("B" if existing_srv == "A" else "A")).upper()
+        if new_srv not in ("A", "B"):
+            raise HTTPException(status_code=400, detail="請指定首發選手 'A' 或 'B'")
+        overrides: Dict[int, str] = {}
+        for k, v in cur_first_map.items():
+            if str(k).isdigit() and str(v).upper() in ("A", "B"):
+                overrides[int(k)] = str(v).upper()
+        overrides[g_target] = new_srv
+
+        pose_res = res.get("poseTracking") or {}
+        id_trk = pose_res.get("identityTracking") or {}
+        slot_map_int = {
+            int(k): v for k, v in (id_trk.get("slotToPlayer") or {}).items() if str(k).isdigit()
+        }
+        m_fmt = str(res.get("matchFormat") or "singles")
+        serve_rot = resolve_match_servers(
+            rallies=rallies,
+            match_format=m_fmt,
+            slot_to_player=slot_map_int,
+            toss_evidence_by_rally=pose_res.get("tossEvidenceByRally") or {},
+            first_server_by_game_override=overrides,
+        )
+        res["serveRotation"] = serve_rot
+        _recompute_zones_and_analytics(res)
+        p_name = ((res.get("players") or {}).get(new_srv) or f"選手 {new_srv}").strip()
+        message = f"🟡 已鎖定第 {g_target} 局由「{p_name}（{new_srv}）」首發！全場依 ITTF 規則自動推算每球發球與輪轉。"
+
+    elif action == "set_match_format":
+        new_fmt = (req.matchFormat or "").strip().lower()
+        if new_fmt not in ("singles", "doubles"):
+            new_fmt = "doubles" if str(res.get("matchFormat") or "singles") == "singles" else "singles"
+        players = res.get("players") or {"A": "選手 A", "B": "選手 B"}
+        fmt_info = detect_match_format(
+            title="Doubles 雙打" if new_fmt == "doubles" else "",
+            player_a=str(players.get("A") or "選手 A"),
+            player_b=str(players.get("B") or "選手 B"),
+            avg_court_players=4.0 if new_fmt == "doubles" else 2.0,
+        )
+        fmt_info["matchFormat"] = new_fmt
+        fmt_info["labelZh"] = "雙打（4 人追蹤）" if new_fmt == "doubles" else "單打（2 人追蹤）"
+        fmt_info["reason"] = "🎓 使用者手動切換賽制"
+        res["matchFormat"] = new_fmt
+        res["matchFormatInfo"] = fmt_info
+
+        cur_rot = res.get("serveRotation") or {}
+        overrides = {
+            int(k): str(v).upper()
+            for k, v in (cur_rot.get("firstServerByGame") or {}).items()
+            if str(k).isdigit() and str(v).upper() in ("A", "B")
+        }
+        pose_res = res.get("poseTracking") or {}
+        id_trk = pose_res.get("identityTracking") or {}
+        slot_map_int = {
+            int(k): v for k, v in (id_trk.get("slotToPlayer") or {}).items() if str(k).isdigit()
+        }
+        res["serveRotation"] = resolve_match_servers(
+            rallies=res.get("rallies") or [],
+            match_format=new_fmt,
+            slot_to_player=slot_map_int,
+            toss_evidence_by_rally=pose_res.get("tossEvidenceByRally") or {},
+            first_server_by_game_override=overrides or None,
+        )
+        _recompute_zones_and_analytics(res)
+        message = f"👥 已切換為「{fmt_info['labelZh']}」，並依 ITTF 規則重算所有回合發球輪轉！"
+
     else:
         raise HTTPException(status_code=400, detail=f"不支援的教學動作：{action}")
 
@@ -1385,6 +1568,7 @@ def api_teach_project_ai(project_id: str, req: TeachActionRequest):
         "action": action,
         "message": message,
         "teachingMemory": load_teaching_memory(CACHE_DIR),
+        "trainingSummary": get_dataset_summary(CACHE_DIR),
         "project": _enrich_project_entry(updated),
         "result": res,
     }
@@ -1748,6 +1932,176 @@ def api_delete_project(project_id: str):
         except OSError:
             pass
     return {"ok": True, "deleted": pid}
+
+
+# ==========================================
+# SpinLab Pro 5.0: "AI Trains AI" Active Learning Collector, Gatekeeper & ONNX Model Factory
+# ==========================================
+@app.get("/api/training/summary")
+def api_training_summary():
+    return {
+        "summary": get_dataset_summary(CACHE_DIR),
+        "customModels": get_custom_models_status(),
+    }
+
+
+@app.get("/api/training/samples")
+def api_training_samples(status: str = "all", category: str = "all", limit: int = 80):
+    out = list_training_samples(CACHE_DIR, status=status, category=category, limit=limit)
+    out["customModels"] = get_custom_models_status()
+    return out
+
+
+@app.get("/api/training/frames/{filename}")
+def api_training_frame(filename: str):
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename or not safe_name.lower().endswith((".jpg", ".jpeg", ".png")):
+        raise HTTPException(status_code=400, detail="無效的訓練影格檔名")
+    img_path = get_training_dir(CACHE_DIR) / "frames" / safe_name
+    if not img_path.exists():
+        raise HTTPException(status_code=404, detail="找不到訓練影格圖片")
+    return FileResponse(str(img_path), media_type="image/jpeg")
+
+
+@app.post("/api/training/harvest/{project_id}")
+def api_training_harvest(project_id: str, req: Optional[TrainingHarvestRequest] = None):
+    entry, res = _load_project_by_id(project_id)
+    vpath, _ = _find_local_video_for_project(entry)
+    if vpath is None and entry["projectId"] == "demo_wtt" and WTT_DEMO_MP4.exists():
+        vpath = WTT_DEMO_MP4
+    if vpath is None or not vpath.exists():
+        raise HTTPException(status_code=400, detail="此專案尚未有本機影片檔，無法收割訓練樣本（請先下載 HD 影片或上傳本地影片）")
+    max_s = max(4, min(60, int(req.maxSamples if req else 24)))
+    try:
+        out = harvest_training_samples_from_project(
+            CACHE_DIR,
+            str(vpath),
+            entry["projectId"],
+            res,
+            max_samples=max_s,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"收割訓練樣本失敗：{exc}") from exc
+    return {"ok": True, **out, "customModels": get_custom_models_status()}
+
+
+@app.post("/api/training/capture-frame/{project_id}")
+def api_training_capture_frame(project_id: str, req: TrainingCaptureFrameRequest):
+    entry, res = _load_project_by_id(project_id)
+    vpath, _ = _find_local_video_for_project(entry)
+    if vpath is None and entry["projectId"] == "demo_wtt" and WTT_DEMO_MP4.exists():
+        vpath = WTT_DEMO_MP4
+    if vpath is None or not vpath.exists():
+        raise HTTPException(status_code=400, detail="此專案尚未有本機影片檔，無法擷取目前畫面")
+    cap = cv2.VideoCapture(str(vpath))
+    if not cap.isOpened():
+        raise HTTPException(status_code=500, detail="無法開啟影片檔擷取畫面")
+    cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, float(req.t)) * 1000.0)
+    ok, frame = cap.read()
+    cap.release()
+    if not ok or frame is None:
+        raise HTTPException(status_code=400, detail="擷取指定秒數的影格失敗")
+
+    use_quad = req.tableQuad if req.tableQuad else (res.get("tableQuad") if req.category == "main_table_play" else None)
+    rec = add_training_sample_from_frame(
+        CACHE_DIR,
+        frame,
+        category=req.category,
+        status=req.status if req.status in ("pending", "approved", "rejected") else "approved",
+        source_project_id=entry["projectId"],
+        source_title=str(res.get("videoName") or entry.get("title") or entry["projectId"]),
+        timestamp_sec=float(req.t),
+        table_quad=use_quad,
+        ball_point=req.ballPoint,
+        ai_confidence=1.0 if req.status == "approved" else 0.75,
+        ai_note=req.aiNote or "📸 手動擷取目前比賽畫面進入訓練庫",
+    )
+    return {
+        "ok": True,
+        "sample": {**rec, "imageUrl": f"/api/training/frames/{rec['imageFile']}"},
+        "summary": get_dataset_summary(CACHE_DIR),
+    }
+
+
+@app.post("/api/training/samples/{sample_id}")
+def api_training_update_sample(sample_id: str, req: TrainingSampleUpdateRequest):
+    try:
+        updated = update_training_sample(CACHE_DIR, sample_id, req.model_dump(exclude_unset=True))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "sample": updated, "summary": get_dataset_summary(CACHE_DIR)}
+
+
+@app.delete("/api/training/samples/{sample_id}")
+def api_training_delete_sample(sample_id: str):
+    deleted = delete_training_sample(CACHE_DIR, sample_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"找不到訓練樣本：{sample_id}")
+    return {"ok": True, "deleted": sample_id, "summary": get_dataset_summary(CACHE_DIR)}
+
+
+@app.post("/api/training/batch-approve")
+def api_training_batch_approve(req: Optional[TrainingBatchApproveRequest] = None):
+    thr = float(req.minConfidence if req else 0.80)
+    changed = batch_approve_high_confidence(CACHE_DIR, min_confidence=thr)
+    return {"ok": True, "approvedCount": changed, "summary": get_dataset_summary(CACHE_DIR)}
+
+
+@app.post("/api/training/vlm-preverify")
+def api_training_vlm_preverify(req: Optional[TrainingVlmPreverifyRequest] = None):
+    cfg = load_llm_config(CACHE_DIR)
+    if not cfg.get("enabled"):
+        raise HTTPException(status_code=400, detail="請先在右上角「🧠 大模型複核」開啟選配大模型並設定 API Key，即可讓大模型幫您批次預審！")
+    max_n = max(1, min(6, int(req.maxItems if req else 6)))
+    try:
+        out = vlm_batch_preverify_pending_samples(CACHE_DIR, cfg, max_items=max_n)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **out, "llmConfig": mask_llm_config(load_llm_config(CACHE_DIR))}
+
+
+@app.get("/api/training/export-zip")
+def api_training_export_zip(include_pending: bool = False):
+    zip_bytes = build_training_dataset_zip(CACHE_DIR, include_pending=include_pending)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="SpinLabPro_Training_Dataset.zip"',
+        },
+    )
+
+
+@app.post("/api/training/upload-onnx")
+async def api_training_upload_onnx(slot: str = "camera_cls", file: UploadFile = File(...)):
+    slot_map = {
+        "camera_cls": "camera_cls.onnx",
+        "table_pose": "table_pose.onnx",
+        "ball_tracknet": "ball_tracknet.onnx",
+        "ball_det": "ball_det.onnx",
+    }
+    clean_slot = (slot or "").strip().lower()
+    if clean_slot not in slot_map:
+        raise HTTPException(status_code=400, detail=f"不支援的模型槽位：{slot}（請選 camera_cls / table_pose / ball_tracknet / ball_det）")
+    orig = (file.filename or "").lower()
+    if not orig.endswith(".onnx"):
+        raise HTTPException(status_code=400, detail="請上傳副檔名為 .onnx 的訓練完成模型檔")
+    raw = await file.read()
+    if len(raw) < 10_000:
+        raise HTTPException(status_code=400, detail="上傳的 ONNX 模型檔案過小或毀損（需 > 10KB）")
+    dest_dir = get_models_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / slot_map[clean_slot]
+    dest.write_bytes(raw)
+    status = reload_custom_models()
+    return {
+        "ok": True,
+        "slot": clean_slot,
+        "filename": dest.name,
+        "sizeMb": round(len(raw) / (1024 * 1024), 2),
+        "customModels": status,
+        "message": f"✅ 已匯入自訓模型 {dest.name}（{round(len(raw)/(1024*1024), 2)} MB），下次分析起立即自動接管！",
+    }
 
 
 # ==========================================

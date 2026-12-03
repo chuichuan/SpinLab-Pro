@@ -376,14 +376,107 @@ def find_curated_by_id(video_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def search_wtt_youtube(query: str, limit: int = 10) -> List[Dict[str, Any]]:
-    """Search YouTube live via Python yt_dlp API (works inside frozen Windows EXE)."""
+# All-Web Multi-Tier Table Tennis Search Presets (Taiwan Elementary / Youth / Club / Doubles / Team / WTT!)
+MATCH_SEARCH_PRESETS: List[Dict[str, Any]] = [
+    {
+        "id": "tw_elementary",
+        "label": "🇹🇼 台灣國小／少年組",
+        "query": "台灣 國小 桌球 自由盃 少年 比賽",
+        "tier": "elementary",
+        "description": "自由盃國小組、國語日報盃、蝴蝶盃與少年桌球實戰影片",
+    },
+    {
+        "id": "tw_youth",
+        "label": "🇹🇼 國高中／全中運／大專",
+        "query": "台灣 全中運 桌球 國高中 大專盃 比賽",
+        "tier": "youth",
+        "description": "全中運、自由盃中學組、大專校院桌球錦標賽",
+    },
+    {
+        "id": "tw_club",
+        "label": "🇹🇼 社會組／個人積分賽",
+        "query": "台灣 桌球 社會組 公開賽 積分賽 單打",
+        "tier": "club",
+        "description": "球館自拍、社會組公開賽、長膠／顆粒與業餘個人賽",
+    },
+    {
+        "id": "doubles",
+        "label": "👥 雙打／混雙比賽",
+        "query": "桌球 雙打 混雙 男雙 女雙 完整比賽",
+        "tier": "doubles",
+        "description": "4 人雙打與混雙實戰（支援 SpinLab 5.0 雙打 4 骨架與發球輪轉）",
+    },
+    {
+        "id": "team",
+        "label": "🏆 團體賽專區",
+        "query": "桌球 團體賽 自由盃 全運會 決賽",
+        "tier": "team",
+        "description": "台灣國小／中學／社會組團體賽與國際世團賽",
+    },
+    {
+        "id": "wtt_pro",
+        "label": "🌏 WTT 國際職業賽",
+        "query": "WTT FULL MATCH table tennis 2026",
+        "tier": "pro",
+        "description": "WTT 大滿貫、冠軍賽、球星挑戰賽高畫質轉播",
+    },
+]
+
+
+def _classify_match_tags_and_format(title: str, tier_hint: str = "all") -> Tuple[str, str, List[str]]:
+    """Infer (category_code, match_format, tags) for any WTT, Taiwan school, club, team, or doubles video."""
+    t_low = title.lower()
+    tags: List[str] = []
+
+    is_doubles = bool(re.search(r"(\bMD\b|\bWD\b|\bXD\b|doubles|雙打|男雙|女雙|混雙)", title, re.I))
+    is_team = bool(re.search(r"(團體|team|世團|團體賽|五點)", title, re.I))
+    is_elem = bool(re.search(r"(國小|小學|少年|兒童|U11|U12|U13|自由盃國小|國語日報)", title, re.I)) or tier_hint == "elementary"
+    is_youth = bool(re.search(r"(國中|高中|全中運|大專|青年|U15|U17|U19)", title, re.I)) or tier_hint == "youth"
+    is_club = bool(re.search(r"(社會組|積分賽|球館|公開賽|長膠|業餘|壯年|長青)", title, re.I)) or tier_hint == "club"
+
+    if is_doubles:
+        cat = "XD" if re.search(r"(\bXD\b|mixed|混雙)", title, re.I) else ("WD" if re.search(r"(\bWD\b|女雙)", title, re.I) else "MD")
+        tags.append("👥 雙打")
+    elif re.search(r"(\bWS\b|women|女單|女子)", title, re.I):
+        cat = "WS"
+    else:
+        cat = "MS"
+
+    if is_team:
+        tags.append("🏆 團體賽")
+    if is_elem:
+        tags.append("🇹🇼 國小／少年")
+    elif is_youth:
+        tags.append("🇹🇼 國高中／大專")
+    elif is_club:
+        tags.append("🇹🇼 社會組／球館")
+    elif "wtt" in t_low or "ittf" in t_low:
+        tags.append("🌏 WTT 職業")
+
+    match_format = "doubles" if is_doubles else "singles"
+    return cat, match_format, tags
+
+
+def search_table_tennis_youtube(query: str, tier: str = "all", limit: int = 12) -> List[Dict[str, Any]]:
+    """Search ALL YouTube table tennis matches (Taiwan elementary, youth, club, team, doubles, AND WTT!)."""
     import yt_dlp
 
-    q = query.strip()
+    q = (query or "").strip()
+    if not q and tier != "all":
+        preset = next((p for p in MATCH_SEARCH_PRESETS if p["id"] == tier or p["tier"] == tier), None)
+        if preset:
+            q = preset["query"]
     if not q:
         return get_curated_matches()
-    search_term = q if any(k in q.lower() for k in ["wtt", "table tennis", "桌球", "乒乓"]) else f"{q} WTT table tennis"
+
+    # Only append generic "桌球" / "table tennis" if user didn't mention ping-pong — NEVER force "WTT"!
+    has_tt_kw = any(k in q.lower() for k in ("wtt", "ittf", "table tennis", "ping pong", "桌球", "乒乓", "球館", "自由盃", "全中運"))
+    if has_tt_kw:
+        search_term = q
+    else:
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", q))
+        search_term = f"{q} 桌球 比賽" if has_cjk else f"{q} table tennis match"
+
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -391,7 +484,7 @@ def search_wtt_youtube(query: str, limit: int = 10) -> List[Dict[str, Any]]:
         "skip_download": True,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{min(max(limit, 3), 15)}:{search_term}", download=False)
+        info = ydl.extract_info(f"ytsearch{min(max(limit, 3), 18)}:{search_term}", download=False)
     entries = (info or {}).get("entries") or []
 
     items: List[Dict[str, Any]] = []
@@ -399,13 +492,15 @@ def search_wtt_youtube(query: str, limit: int = 10) -> List[Dict[str, Any]]:
         if not isinstance(d, dict):
             continue
         vid = d.get("id")
-        title = d.get("title") or "Untitled WTT Match"
+        title = d.get("title") or "Untitled Table Tennis Match"
         if not vid:
             continue
         pa, pb, tourn, rnd = parse_players_from_title(title)
         dur = int(d.get("duration") or 0)
-        is_full = "full match" in title.lower() or dur >= 1200
-        cat = "WS" if re.search(r"\bWS\b|women|女單", title, re.I) else "MS"
+        is_full = "full match" in title.lower() or "完整" in title or dur >= 720
+        cat, m_fmt, auto_tags = _classify_match_tags_and_format(title, tier_hint=tier)
+        if tourn == "WTT Table Tennis" and "wtt" not in title.lower():
+            tourn = d.get("channel") or "YouTube 桌球賽事"
         items.append(
             {
                 "id": vid,
@@ -418,16 +513,25 @@ def search_wtt_youtube(query: str, limit: int = 10) -> List[Dict[str, Any]]:
                 "tournament": tourn,
                 "round": rnd,
                 "category": cat,
+                "matchFormat": m_fmt,
                 "format": "full" if is_full else "highlights",
                 "taiwan_player": any(
                     tw in title.lower()
-                    for tw in ["lin yun", "kao cheng", "kuo guan", "cheng i-ching", "林昀儒", "高承睿", "郭冠宏", "鄭怡靜"]
+                    for tw in [
+                        "lin yun", "kao cheng", "kuo guan", "cheng i-ching", "taiwan", "taipei",
+                        "林昀儒", "高承睿", "郭冠宏", "鄭怡靜", "莊智淵", "台灣", "國小", "全中運", "自由盃", "國語日報",
+                    ]
                 ),
                 "duration": dur,
                 "channel": d.get("channel") or d.get("uploader") or "YouTube",
                 "url": f"https://www.youtube.com/watch?v={vid}",
                 "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                "tags": [d.get("channel") or "YouTube", "即時搜尋"],
+                "tags": (auto_tags + [d.get("channel") or "YouTube"])[:3],
             }
         )
     return items
+
+
+def search_wtt_youtube(query: str, limit: int = 10, tier: str = "all") -> List[Dict[str, Any]]:
+    """Backwards-compatible alias delegating to all-web multi-tier `search_table_tennis_youtube`."""
+    return search_table_tennis_youtube(query, tier=tier, limit=limit)

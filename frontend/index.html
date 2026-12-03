@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SpinLab Pro 4.1 — 動態四點球桌・每局並行・9 技即時戰況・選配超省 Token 大模型複核</title>
-  <meta name="description" content="動態四點球桌鎖定＋先切純球桌＋每局多線並行分析：即時右側戰況面板、互動教 AI 修正記憶，並可自由開關選配超省 Token 雲端／本機大模型複核。" />
+  <title>SpinLab Pro 5.0 — 特寫防假球閘門・雙打4人與ITTF發球輪轉・AI訓練AI收集工廠・全網賽事雷達</title>
+  <meta name="description" content="特寫人物防誤判球桌閘門＋雙打4人追蹤與ITTF發球輪轉＋AI訓練AI自動分類把關工廠＋台灣國小／全中運／球館／雙打／團體／WTT全網賽事雷達。" />
   <script src="/static/vendor/tailwindcss.min.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
   <script src="/static/vendor/lucide.min.js"></script>
@@ -30,7 +30,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- Top Broadcast Studio Header (SpinLab Pro 4.1) -->
+  <!-- Top Broadcast Studio Header (SpinLab Pro 5.0) -->
   <header class="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/92 backdrop-blur-md">
     <div class="max-w-[1480px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
@@ -39,13 +39,13 @@
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 4.1</h1>
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white truncate">SpinLab Pro 5.0</h1>
             <span id="mode-badge" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <span class="w-1.5 h-1.5 rounded-full bg-cyan-400"></span>
-              待命 · 貼上網址或上傳影片即整場並行分析
+              待命 · 特寫防假球＋雙打輪轉＋AI 自訓工廠
             </span>
           </div>
-          <p class="text-[11px] text-slate-400 truncate">動態四點球桌＋中網鎖定 · 先切純球桌再每局並行 · 即時 9 技戰況 · 選配超省 Token 大模型複核（預設關閉 0 Token）</p>
+          <p class="text-[11px] text-slate-400 truncate">特寫人物 0 假球閘門 · 雙打 4 人＋ITTF 發球輪轉 · AI 訓練 AI 把關工廠 · 台灣國小／球館／團體／WTT 全網賽事雷達</p>
         </div>
       </div>
 
@@ -54,9 +54,9 @@
           <span id="llm-header-dot" class="w-2 h-2 rounded-full bg-slate-500 shrink-0"></span>
           <span id="llm-header-label">🧠 大模型：關閉 (0 Token)</span>
         </button>
-        <button id="btn-open-wtt-library" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition shadow-md shadow-rose-600/20 cursor-pointer">
-          <i data-lucide="tv" class="w-3.5 h-3.5"></i>
-          <span>WTT 賽事庫</span>
+        <button id="btn-open-wtt-library" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition shadow-md shadow-rose-600/20 cursor-pointer" title="搜尋台灣國小／全中運／球館積分／雙打／團體賽與 WTT 全網桌球影片">
+          <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+          <span>🌐 全網賽事雷達</span>
         </button>
         <input id="video-upload-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/*" class="hidden" />
         <button id="btn-upload" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer" title="上傳本機 MP4/MOV/WebM 比賽影片並自動啟動一鍵完整分析">
@@ -87,12 +87,12 @@
           <input
             id="youtube-url-input"
             type="text"
-            placeholder="貼上 YouTube 桌球比賽網址（已分析過的網址會自動記憶秒載！）或輸入選手名搜尋 WTT..."
+            placeholder="貼上任何 YouTube 桌球比賽網址（台灣國小／全中運／球館／雙打／團體／WTT 皆可！）或直接輸入關鍵字搜尋..."
             class="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-900 border border-slate-700/90 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition"
           />
         </div>
         <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-          <button id="btn-oneclick-analyze" type="button" class="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer" title="一鍵完整分析（下載HD → 先切純球桌 → 每局並行球桌/球軌/骨架/9技動作 → AI戰略教練）">
+          <button id="btn-oneclick-analyze" type="button" class="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition shadow-md shadow-emerald-500/20 cursor-pointer" title="一鍵完整分析（下載HD → 特寫防假球＋先切純球桌 → 每局並行球軌/4人骨架/9技動作 → ITTF發球輪轉 → AI戰略教練）">
             <i data-lucide="zap" class="w-3.5 h-3.5 fill-current"></i>
             <span id="btn-oneclick-label">一鍵完整分析</span>
           </button>
@@ -141,7 +141,7 @@
     <div class="max-w-[1480px] mx-auto px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="w-4 h-4 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
-        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200 truncate">正在背景執行 v4.0 先切純球桌＋每局並行深度分析...</span>
+        <span id="analysis-status-text" class="text-xs font-medium text-cyan-200 truncate">正在背景執行 v5.0 防特寫球桌閘門＋先切純球桌＋每局並行深度分析...</span>
       </div>
       <div class="flex items-center gap-3 w-full sm:w-80 shrink-0">
         <div class="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
@@ -262,9 +262,9 @@
               <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-fuchsia-500/20 via-cyan-400/20 to-emerald-500/20 border border-cyan-400/35 flex items-center justify-center mb-3 shadow-lg shadow-cyan-500/10">
                 <i data-lucide="zap" class="w-6 h-6 text-emerald-400"></i>
               </div>
-              <h2 class="text-base sm:text-lg font-bold text-white tracking-tight">SpinLab Pro 4.0 — 動態四點球桌・每局並行・9 技實測</h2>
+              <h2 class="text-base sm:text-lg font-bold text-white tracking-tight">SpinLab Pro 5.0 — 特寫防假球・雙打輪轉・AI 自訓飛輪</h2>
               <p class="text-xs text-slate-400 mt-1 max-w-md leading-relaxed">
-                貼上 YouTube 網址、拖放本機影片或匯入 <code class="text-cyan-300">.spinlab.json</code>；自動先切純球桌再多線並行每局，即時在右側顯示誰發球、球速旋轉與正反手切／削／擰／撕／拉動作！
+                支援台灣國小／全中運／球館／雙打／團體與 WTT 比賽：特寫人物 0 假球閘門、雙打 4 人骨架與 ITTF 發球輪轉，並內建「AI 訓練 AI」一鍵收割把關與 Colab 免費 GPU 訓練工廠！
               </p>
               <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button id="btn-welcome-upload" type="button" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition shadow-md shadow-cyan-500/20 cursor-pointer">
@@ -272,8 +272,8 @@
                   <span>上傳本機影片（自動完整分析）</span>
                 </button>
                 <button id="btn-welcome-wtt" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition cursor-pointer">
-                  <i data-lucide="tv" class="w-3.5 h-3.5"></i>
-                  <span>挑選 WTT 真實比賽</span>
+                  <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+                  <span>🌐 搜尋全網桌球賽事（台灣／國小／雙打／WTT）</span>
                 </button>
                 <button id="btn-welcome-import" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 transition cursor-pointer">
                   <i data-lucide="folder-input" class="w-3.5 h-3.5 text-cyan-400"></i>
@@ -428,46 +428,53 @@
 
         <!-- 1. LIVE REAL-TIME MATCH TELEMETRY PANEL (Always right beside the video!) -->
         <div id="live-telemetry-panel" class="studio-card rounded-xl p-3 border border-cyan-500/35 bg-gradient-to-b from-slate-900/95 to-slate-950/95 space-y-2.5">
-          <!-- Panel Header: Live Status + Table Lock + Hardware Parallel Badge -->
+          <!-- Panel Header: Live Status + Singles/Doubles Badge + Table Lock + Hardware Parallel Badge -->
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 flex-wrap">
               <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
               <h2 class="text-xs font-extrabold tracking-wide text-white">即時戰況與動作分析</h2>
+              <span id="live-format-badge" class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 text-[10px] font-bold">單打</span>
               <span id="live-table-lock-badge" class="px-1.5 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/35 text-[10px] font-mono">球桌待鎖定</span>
             </div>
             <span id="live-hw-plan-badge" class="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300 border border-slate-700 text-[10px] font-mono">⚡ 硬體自動排程</span>
           </div>
 
-          <!-- Court Side & Active Server Live Bar (Left vs Right, Swap-Aware!) -->
-          <div class="grid grid-cols-11 items-center gap-1.5 rounded-lg bg-slate-950/90 border border-slate-800 p-2">
-            <div id="live-left-card" class="col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 transition">
-              <div class="flex items-center justify-between gap-1 text-[10px] text-slate-400">
-                <span id="live-left-pos-lbl">左側站位</span>
-                <span id="live-left-serve-badge" class="hidden px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">🟡 發球</span>
+          <!-- Court Side & Active Server Live Bar (Left vs Right, Swap-Aware + ITTF Serve Rotation!) -->
+          <div class="rounded-lg bg-slate-950/90 border border-slate-800 p-2 space-y-1.5">
+            <div class="grid grid-cols-11 items-center gap-1.5">
+              <div id="live-left-card" class="col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 transition">
+                <div class="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                  <span id="live-left-pos-lbl">左側站位</span>
+                  <span id="live-left-serve-badge" class="hidden px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">🟡 發球</span>
+                </div>
+                <div class="flex items-center gap-1.5 mt-0.5">
+                  <span id="live-left-jersey" class="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0" style="background:#38bdf8"></span>
+                  <span id="live-left-name" class="text-xs font-bold text-white truncate">選手 A</span>
+                </div>
+                <div id="live-left-hand" class="text-[10px] text-cyan-300 truncate mt-0.5">自動識別持拍手</div>
               </div>
-              <div class="flex items-center gap-1.5 mt-0.5">
-                <span id="live-left-jersey" class="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0" style="background:#38bdf8"></span>
-                <span id="live-left-name" class="text-xs font-bold text-white truncate">選手 A</span>
-              </div>
-              <div id="live-left-hand" class="text-[10px] text-cyan-300 truncate mt-0.5">自動識別持拍手</div>
-            </div>
 
-            <div class="col-span-1 flex flex-col items-center justify-center text-center">
-              <span id="live-game-pill" class="text-[10px] font-mono font-bold text-amber-300">G1</span>
-              <span id="live-swap-tag" class="hidden mt-0.5 px-1 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/40 text-[9px] font-bold">換邊</span>
-              <span class="text-[10px] text-slate-500 mt-0.5">VS</span>
-            </div>
+              <div class="col-span-1 flex flex-col items-center justify-center text-center">
+                <span id="live-game-pill" class="text-[10px] font-mono font-bold text-amber-300">G1</span>
+                <span id="live-swap-tag" class="hidden mt-0.5 px-1 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/40 text-[9px] font-bold">換邊</span>
+                <span class="text-[10px] text-slate-500 mt-0.5">VS</span>
+              </div>
 
-            <div id="live-right-card" class="col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 text-right transition">
-              <div class="flex items-center justify-between gap-1 text-[10px] text-slate-400">
-                <span id="live-right-serve-badge" class="hidden px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">🟡 發球</span>
-                <span id="live-right-pos-lbl" class="ml-auto">右側站位</span>
+              <div id="live-right-card" class="col-span-5 rounded-md px-2 py-1.5 bg-slate-900/90 border border-slate-800 text-right transition">
+                <div class="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                  <span id="live-right-serve-badge" class="hidden px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-extrabold text-[10px]">🟡 發球</span>
+                  <span id="live-right-pos-lbl" class="ml-auto">右側站位</span>
+                </div>
+                <div class="flex items-center justify-end gap-1.5 mt-0.5">
+                  <span id="live-right-name" class="text-xs font-bold text-white truncate">選手 B</span>
+                  <span id="live-right-jersey" class="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0" style="background:#f59e0b"></span>
+                </div>
+                <div id="live-right-hand" class="text-[10px] text-amber-300 truncate mt-0.5">自動識別持拍手</div>
               </div>
-              <div class="flex items-center justify-end gap-1.5 mt-0.5">
-                <span id="live-right-name" class="text-xs font-bold text-white truncate">選手 B</span>
-                <span id="live-right-jersey" class="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0" style="background:#f59e0b"></span>
-              </div>
-              <div id="live-right-hand" class="text-[10px] text-amber-300 truncate mt-0.5">自動識別持拍手</div>
+            </div>
+            <div id="live-serve-rule-line" class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900/80 border border-slate-800/80 text-[10px] text-amber-200/90">
+              <span id="live-serve-rule-text" class="truncate">🟡 ITTF 發球輪轉規則引擎待命（單打每 2 分換發／雙打 A1→B1→A2→B2）</span>
+              <span id="live-serve-slot-pill" class="font-mono font-bold text-amber-300 shrink-0">--</span>
             </div>
           </div>
 
@@ -542,17 +549,23 @@
             <div id="live-vlm-rally-review" class="hidden rounded-md bg-violet-950/35 border border-violet-500/40 p-2 space-y-1 text-[11px]"></div>
           </div>
 
-          <!-- 2. INTERACTIVE AI TEACHING & CORRECTION BAR (不對時怎麼辦？一鍵教 AI 永久記住!) -->
+          <!-- 2. INTERACTIVE AI TEACHING & CORRECTION BAR (不對時怎麼辦？一鍵教 AI 永久記住並收錄訓練庫!) -->
           <div id="teach-ai-panel" class="pt-2 border-t border-slate-800/90 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-[11px] font-bold text-fuchsia-300 flex items-center gap-1">
-                <span>🎓 發現不對？一鍵教 AI 修正並記憶：</span>
+                <span>🎓 發現不對？一鍵教 AI 修正（自動送進自訓庫）：</span>
               </span>
               <span id="teach-memory-summary" class="text-[10px] font-mono text-slate-400">記憶庫：0 選手 / 0 球桌</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <button id="btn-teach-table-quad" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-fuchsia-600/25 hover:bg-fuchsia-500/35 text-fuchsia-200 border border-fuchsia-500/50 transition cursor-pointer" title="直接在畫面上拖曳球桌四個角點，讓 AI 學習球桌顏色與透視範圍">
+              <button id="btn-teach-table-quad" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-fuchsia-600/25 hover:bg-fuchsia-500/35 text-fuchsia-200 border border-fuchsia-500/50 transition cursor-pointer" title="直接在畫面上拖曳球桌四個角點，讓 AI 學習球桌顏色與透視範圍，並自動存成訓練樣本">
                 <span>📐 修正球桌四點</span>
+              </button>
+              <button id="btn-teach-first-server" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/50 transition cursor-pointer" title="反轉本局首發球權（A ⇄ B），全局所有分數與雙打 4 人輪轉立即依 ITTF 規則自動重算！">
+                <span>🟡 修正本局首發</span>
+              </button>
+              <button id="btn-teach-match-format" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-400/45 transition cursor-pointer" title="一鍵切換單打（2人）⇄ 雙打（4人 A1/A2 vs B1/B2 輪轉）">
+                <span id="lbl-teach-match-format">👥 切換雙打</span>
               </button>
               <button id="btn-teach-flip-a" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/40 transition cursor-pointer" title="立即反轉選手 A 慣用手（左⇄右），並永久寫入 AI 選手記憶庫">
                 <span id="lbl-teach-flip-a">✋ A 左⇄右</span>
@@ -563,7 +576,7 @@
               <button id="btn-teach-swap-sides" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/45 transition cursor-pointer" title="將目前這一局的 A/B 左右站位互換並重算落點">
                 <span>🔄 本局 A/B 換邊</span>
               </button>
-              <button id="btn-teach-non-table" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 transition cursor-pointer" title="將目前誤判為比賽回合的重播／特寫排除出統計">
+              <button id="btn-teach-non-table" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 transition cursor-pointer" title="將目前誤判為比賽回合的特寫／重播排除出統計，並自動存入 AI 訓練庫作為無球負樣本">
                 <span>🚫 此段非主球桌</span>
               </button>
               <button id="btn-llm-calibrate-opening" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-violet-600/25 hover:bg-violet-500/35 text-violet-200 border border-violet-400/50 transition cursor-pointer" title="選配大模型：僅送出 1 張主球桌畫面（~1,500 Token，比傳影片省 99.8%），精準校準選手姓名、左右手與站位並寫入永久記憶">
@@ -773,6 +786,11 @@
           <button type="button" class="tab-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="report">
             <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
             <span>賽後檢討筆記</span>
+          </button>
+          <button type="button" class="tab-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-200 cursor-pointer" data-tab="training" title="AI 自動收割預分類 → 人類 1 秒把關微調 → 一鍵匯出免費 Colab GPU 訓練包與匯入專屬 ONNX 模型">
+            <i data-lucide="graduation-cap" class="w-3.5 h-3.5 text-fuchsia-400"></i>
+            <span>🎓 AI 訓練工廠</span>
+            <span id="badge-training-pending" class="px-1.5 py-0.2 rounded-full text-[10px] bg-fuchsia-500/25 text-fuchsia-200 font-mono">0</span>
           </button>
         </div>
 
@@ -1138,39 +1156,191 @@
         </div>
         <textarea id="report-textarea" rows="15" class="w-full rounded-xl bg-slate-950 border border-slate-800 p-4 text-xs sm:text-sm font-mono text-slate-200 leading-relaxed focus:outline-none focus:border-cyan-500"></textarea>
       </div>
+
+      <!-- TAB 6 (SpinLab Pro 5.0): AI 訓練工廠（AI 自動收集預分類 → 人類 1 秒把關修正 → 一鍵免費 Colab GPU 訓練＆匯入 ONNX） -->
+      <div id="tab-training" class="tab-panel hidden p-4 space-y-4">
+        <!-- 1. Custom ONNX Drop-In Model Cards + Upload -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="studio-subcard rounded-xl p-3 border border-fuchsia-500/35 flex flex-col justify-between gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-white">1️⃣ 鏡頭 4 分類守門員</div>
+                <div class="text-[11px] text-slate-400">徹底擋掉純拍人特寫／重播假球</div>
+              </div>
+              <span id="onnx-status-camera_cls" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">內建硬閘門</span>
+            </div>
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span>訓練就緒度（核准樣本）</span>
+                <span id="train-ready-camera-lbl" class="text-fuchsia-300">0 / 200</span>
+              </div>
+              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden"><div id="train-ready-camera-bar" class="h-full bg-fuchsia-500 transition-all" style="width:0%"></div></div>
+            </div>
+            <button type="button" class="btn-upload-onnx w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-fuchsia-600/30 text-fuchsia-200 border border-fuchsia-500/40 text-[11px] font-bold transition cursor-pointer" data-slot="camera_cls">📤 匯入 camera_cls.onnx</button>
+          </div>
+
+          <div class="studio-subcard rounded-xl p-3 border border-cyan-500/35 flex flex-col justify-between gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-white">2️⃣ 球桌 4 角點＋中網模型</div>
+                <div class="text-[11px] text-slate-400">任何色系燈光球館／國小桌秒鎖</div>
+              </div>
+              <span id="onnx-status-table_pose" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">內建色彩+幾何</span>
+            </div>
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span>訓練就緒度（四點＋負樣本）</span>
+                <span id="train-ready-table-lbl" class="text-cyan-300">0 / 120</span>
+              </div>
+              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden"><div id="train-ready-table-bar" class="h-full bg-cyan-500 transition-all" style="width:0%"></div></div>
+            </div>
+            <button type="button" class="btn-upload-onnx w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-bold transition cursor-pointer" data-slot="table_pose">📤 匯入 table_pose.onnx</button>
+          </div>
+
+          <div class="studio-subcard rounded-xl p-3 border border-emerald-500/35 flex flex-col justify-between gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-white">3️⃣ 專用高速桌球追蹤模型</div>
+                <div class="text-[11px] text-slate-400">殘影／高速殺球專用偵測器</div>
+              </div>
+              <span id="onnx-status-ball_tracknet" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">內建物理球軌</span>
+            </div>
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span>訓練就緒度（已點球位置）</span>
+                <span id="train-ready-ball-lbl" class="text-emerald-300">0 / 150</span>
+              </div>
+              <div class="h-1.5 rounded-full bg-slate-900 overflow-hidden"><div id="train-ready-ball-bar" class="h-full bg-emerald-500 transition-all" style="width:0%"></div></div>
+            </div>
+            <button type="button" class="btn-upload-onnx w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600/30 text-emerald-200 border border-emerald-500/40 text-[11px] font-bold transition cursor-pointer" data-slot="ball_det">📤 匯入 ball_det / tracknet.onnx</button>
+          </div>
+          <input id="onnx-upload-input" type="file" accept=".onnx" class="hidden" />
+        </div>
+
+        <!-- 2. Active-Learning AI-Trains-AI Action Bar -->
+        <div class="rounded-xl bg-slate-950/90 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btn-train-harvest" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-fuchsia-600 hover:bg-fuchsia-500 text-white transition cursor-pointer" title="AI 自動從本場影片抓取 24 張多樣畫面（正中球桌＋特寫＋重播＋觀眾），預標球桌四點與球點！">
+              <span>⚡ 從本場自動收割預分類 (24張)</span>
+            </button>
+            <button id="btn-train-capture-now" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 transition cursor-pointer" title="把上方播放器目前停住的這一幀，立即收錄進訓練庫！">
+              <span>📸 擷取目前畫面進訓練庫</span>
+            </button>
+            <button id="btn-train-vlm-preverify" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-violet-600/25 hover:bg-violet-500/35 text-violet-200 border border-violet-400/50 transition cursor-pointer" title="選配大模型：將 6 張待把關圖片拼成 1 張圖（~2,000 Token）讓大模型幫您先驗收分類！">
+              <span>🤖 大模型批次預審 (6張=1圖)</span>
+            </button>
+            <button id="btn-train-batch-approve" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 transition cursor-pointer" title="一鍵放行 AI 信心度 ≥ 80% 的待把關樣本，極度簡化操作！">
+              <span>✅ 一鍵核准高信心樣本</span>
+            </button>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="train-summary-pill" class="text-[11px] font-mono text-slate-300">總計 0 · 待把關 0 · 已核准 0</span>
+            <button id="btn-train-export-zip" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-extrabold bg-amber-500 hover:bg-amber-400 text-slate-950 transition shadow-md shadow-amber-500/20 cursor-pointer" title="下載標準 YOLO11-cls + YOLO11-pose 6關鍵點 + 球點資料集 ZIP，內含 Google Colab 免費 GPU 一鍵訓練腳本 (.ipynb)！">
+              <span>📦 匯出訓練包＋Colab 一鍵腳本</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. Human Gatekeeper 1-Second Workbench (Left: Sample Queue | Right: Interactive Quad + Ball Canvas) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <!-- Left: Queue + Filter -->
+          <div class="lg:col-span-4 studio-subcard rounded-xl p-3 flex flex-col gap-2.5 max-h-[540px]">
+            <div class="flex items-center justify-between gap-1.5 flex-wrap">
+              <div class="inline-flex items-center rounded-lg bg-slate-950 p-0.5 border border-slate-800 text-[11px]">
+                <button type="button" class="train-status-btn px-2 py-1 rounded-md bg-fuchsia-600 text-white font-bold cursor-pointer" data-status="pending">待把關</button>
+                <button type="button" class="train-status-btn px-2 py-1 rounded-md text-slate-400 hover:text-white cursor-pointer" data-status="approved">已核准</button>
+                <button type="button" class="train-status-btn px-2 py-1 rounded-md text-slate-400 hover:text-white cursor-pointer" data-status="all">全部</button>
+              </div>
+              <select id="train-category-filter" class="rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 px-2 py-1">
+                <option value="all">全部 4 類別</option>
+                <option value="main_table_play">🏓 正中球桌實戰</option>
+                <option value="closeup_player">👤 純人物特寫</option>
+                <option value="replay_slowmo">🎬 斜拍／重播</option>
+                <option value="crowd_other">🏟️ 觀眾／過場</option>
+              </select>
+            </div>
+            <div id="train-sample-list" class="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs">
+              <div class="text-slate-400 text-center py-8">點上方「⚡ 從本場自動收割預分類」，AI 就會幫您抓圖並先分類好等您把關！</div>
+            </div>
+          </div>
+
+          <!-- Right: Interactive Gatekeeper Review Canvas -->
+          <div class="lg:col-span-8 studio-subcard rounded-xl p-3 flex flex-col gap-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div id="train-cur-title" class="text-xs font-bold text-white truncate">尚未選取待把關樣本</div>
+                <div id="train-cur-note" class="text-[11px] text-cyan-300 truncate">操作超簡單：拖曳紫色 4 角修正球桌、滑鼠單擊標記白球（或按「🚫 無球」），最後按 Enter 放行跳下一張！</div>
+              </div>
+              <span id="train-cur-status-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300">--</span>
+            </div>
+
+            <div class="relative w-full aspect-video bg-slate-950 rounded-lg overflow-hidden border border-slate-800 select-none">
+              <canvas id="training-review-canvas" class="w-full h-full cursor-crosshair"></canvas>
+              <div id="train-canvas-empty" class="absolute inset-0 flex flex-col items-center justify-center text-slate-500 text-xs pointer-events-none">
+                <span>請先從左側點選一張樣本，或點上方「⚡ 從本場自動收割預分類」</span>
+              </div>
+            </div>
+
+            <!-- 1-Click 4-Category Re-Classification + Ball Clear + Approve & Next -->
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span class="text-slate-400 font-semibold">類別修正：</span>
+                <button type="button" class="train-cat-set-btn px-2.5 py-1 rounded-md bg-slate-900 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/40 font-bold cursor-pointer" data-cat="main_table_play">🏓 正中球桌</button>
+                <button type="button" class="train-cat-set-btn px-2.5 py-1 rounded-md bg-slate-900 hover:bg-rose-500/25 text-rose-200 border border-rose-500/40 font-bold cursor-pointer" data-cat="closeup_player">👤 純拍人特寫</button>
+                <button type="button" class="train-cat-set-btn px-2.5 py-1 rounded-md bg-slate-900 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 font-bold cursor-pointer" data-cat="replay_slowmo">🎬 斜拍／重播</button>
+                <button type="button" class="train-cat-set-btn px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-700 text-slate-200 border border-slate-600 font-bold cursor-pointer" data-cat="crowd_other">🏟️ 觀眾／過場</button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button id="btn-train-clear-ball" type="button" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold cursor-pointer">🚫 此幀無球</button>
+                <button id="btn-train-delete-sample" type="button" class="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 text-[11px] font-semibold cursor-pointer">🗑️ 刪除</button>
+                <button id="btn-train-approve-next" type="button" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold shadow-md shadow-emerald-500/20 cursor-pointer">✅ 核准並跳下一張 (Enter)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 
-  <!-- WTT Match Library & Live YouTube Search Modal -->
+  <!-- All-Web Multi-Tier Table Tennis Match Radar & Live YouTube Search Modal (SpinLab Pro 5.0) -->
   <div id="wtt-modal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
     <div class="studio-card rounded-2xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden border-slate-700">
       <!-- Modal Header -->
       <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
         <div>
           <h2 class="text-base font-bold text-white flex items-center gap-2">
-            <i data-lucide="tv" class="w-4 h-4 text-rose-500"></i>
-            <span>WTT 官方 YouTube 賽事庫與即時搜尋</span>
+            <i data-lucide="globe" class="w-4 h-4 text-rose-500"></i>
+            <span>🌐 全網桌球賽事雷達（台灣國小／國高中／社會球館／雙打／團體賽／WTT）</span>
           </h2>
-          <p class="text-xs text-slate-400">點選任一 WTT 比賽即自動檢查記憶庫（已分析直接秒載），或啟動背景一鍵完整分析並在完成後通知您回看</p>
+          <p class="text-xs text-slate-400">不再只限 WTT！一鍵搜尋全網台灣國小自由盃、國語日報盃、全中運、球館個人積分、雙打與團體賽，點選即可自動分析並收割訓練樣本</p>
         </div>
         <button id="btn-close-wtt-modal" type="button" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
 
-      <!-- Search & Filter Bar -->
+      <!-- Search & All-Web Multi-Tier Presets Bar -->
       <div class="px-5 py-3 border-b border-slate-800/80 bg-slate-950/60 space-y-2.5">
         <div class="flex flex-col sm:flex-row gap-2">
           <div class="relative flex-1">
             <i data-lucide="search" class="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2"></i>
-            <input id="wtt-search-input" type="text" placeholder="搜尋 YouTube WTT 選手或賽事（例如：林昀儒、王楚欽、張本智和、WTT Finals）..." class="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-cyan-500" />
+            <input id="wtt-search-input" type="text" placeholder="輸入任何桌球比賽關鍵字（例如：台灣 國小 自由盃、全中運 桌球 團體、球館積分賽、混雙、林昀儒）..." class="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-cyan-500" />
           </div>
           <button id="btn-wtt-live-search" type="button" class="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition cursor-pointer shrink-0">
-            即時搜尋 YouTube WTT
+            🔍 即時搜尋全網 YouTube
           </button>
         </div>
 
-        <div class="flex items-center gap-1.5 flex-wrap text-xs">
+        <!-- 6 One-Click Multi-Tier Match Radar Presets (Populated from MATCH_SEARCH_PRESETS) -->
+        <div class="space-y-1">
+          <div class="text-[10px] font-bold text-amber-300">⚡ 一鍵雷達快搜（台灣基層＋雙打＋團體＋職業）：</div>
+          <div id="match-preset-chips" class="flex items-center gap-1.5 flex-wrap text-xs">
+            <!-- Populated dynamically from /api/wtt/catalog presets -->
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 flex-wrap text-xs pt-1 border-t border-slate-800/70">
+          <span class="text-[10px] text-slate-500 mr-1">內建精選篩選：</span>
           <button type="button" class="wtt-filter-btn px-2.5 py-1 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold cursor-pointer" data-filter="all">全部精選 (16)</button>
           <button type="button" class="wtt-filter-btn px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-700 hover:border-slate-500 cursor-pointer" data-filter="taiwan">台灣選手 (林昀儒/高承睿/郭冠宏)</button>
           <button type="button" class="wtt-filter-btn px-2.5 py-1 rounded-md bg-slate-900 text-slate-300 border border-slate-700 hover:border-slate-500 cursor-pointer" data-filter="MS">男子單打 MS</button>
@@ -1181,7 +1351,7 @@
       </div>
 
       <!-- Match Cards Grid -->
-      <div id="wtt-match-grid" class="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 flex-1">
+      <div id="wtt-match-grid" class="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 flex-1 content-start auto-rows-max">
         <!-- Populated dynamically -->
       </div>
     </div>

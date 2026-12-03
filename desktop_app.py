@@ -225,7 +225,7 @@ def run_self_test(gui_test: bool = False) -> int:
             Path(log_path).write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
     try:
-        log("=== SpinLab Pro 4.1.0 Frozen Self-Test ===")
+        log("=== SpinLab Pro 5.0.0 Frozen Self-Test ===")
         log(f"Python: {sys.version}")
         log(f"Frozen: {is_frozen()} | DataDir: {get_data_dir()}")
 
@@ -237,28 +237,41 @@ def run_self_test(gui_test: bool = False) -> int:
         if sys.platform == "win32" and is_frozen():
             assert qjs_path, "Bundled QuickJS (qjs.exe) not found in frozen PATH!"
 
-        # 2. Verify OpenCV + RapidOCR bundled ONNX models + v4.1 Hardware/Table/Stroke/Identity/LLM modules
+        # 2. Verify OpenCV + RapidOCR bundled ONNX models + v5.0 Closeup Gate/Doubles/Serve/TrainingFactory/CustomONNX/MatchRadar
+        import io
+        import tempfile
+        import zipfile
         import cv2
         import numpy as np
         from analyzer import map_point_to_zone
         from coaching_engine import compute_tactical_analytics, generate_coaching_playbook
+        from custom_models import get_custom_models_status, predict_camera_class_onnx
         from hw_scheduler import compute_parallel_plan, detect_hardware_profile
         from llm_copilot import _extract_json_from_text, estimate_cost_usd, mask_llm_config
         from main import AnalyzeVideoRequest, UI_READY_EVENT, UI_READY_INFO, YouTubeDownloadAnalyzeRequest
         from player_identity import (
             compute_ittf_rule_swap,
+            detect_match_format,
             extract_player_appearance,
             infer_dominant_hand_from_evidence,
             resolve_match_player_identities,
+            resolve_match_servers,
         )
         from pose_racket_tracker import get_hand_detector, get_model_status, get_pose_detector
         from scoreboard_ocr import get_ocr_engine
         from stroke_classifier import classify_stroke_technique
         from table_tracker import (
             detect_table_quad_in_frame,
+            is_closeup_person_frame,
             point_in_table_air_corridor,
             quad_to_table_uv,
             roi_to_default_quad,
+        )
+        from training_factory import (
+            add_training_sample_from_frame,
+            build_training_dataset_zip,
+            get_dataset_summary,
+            update_training_sample,
         )
         from video_cutter import (
             _ffmpeg_concat_segments,
@@ -267,6 +280,71 @@ def run_self_test(gui_test: bool = False) -> int:
             map_clean_to_raw_time,
             map_raw_to_clean_time,
         )
+        from wtt_catalog import MATCH_SEARCH_PRESETS, _classify_match_tags_and_format
+
+        # 2A. Verify v5.0 Closeup / Non-Table Hard Gate (Wooden-Floor Safe!) + Auto-Drop-In Custom ONNX Status
+        wood_floor = np.full((360, 640, 3), (125, 165, 205), dtype=np.uint8)  # Tan wooden gym floor
+        cu_wood = is_closeup_person_frame(wood_floor)
+        assert cu_wood["isCloseup"] is False, f"Wooden gym floor falsely flagged as closeup: {cu_wood}"
+        portrait_face = np.full((360, 640, 3), (38, 32, 42), dtype=np.uint8)
+        cv2.ellipse(portrait_face, (320, 140), (62, 78), 0, 0, 360, (132, 165, 212), -1)  # Realistic closeup face blob
+        cu_face = is_closeup_person_frame(portrait_face)
+        assert cu_face["isCloseup"] is True, f"Portrait player closeup missed: {cu_face}"
+        cm_stat = get_custom_models_status()
+        assert "cameraCls" in cm_stat and "tablePose" in cm_stat and "ballTrack" in cm_stat
+        assert predict_camera_class_onnx(portrait_face) is None or isinstance(predict_camera_class_onnx(portrait_face), dict)
+        log("v5.0 Wooden-Floor-Safe Closeup Hard Gate & Custom ONNX auto-drop-in verified.")
+
+        # 2B. Verify v5.0 Doubles 4-Player Format Detection + ITTF Singles & Doubles Serve-Rotation State Machine
+        fmt_dbl = detect_match_format("2026 台灣國小自由盃 男雙決賽", "王小明/陳大華", "林小傑/張小軒", avg_court_players=3.8)
+        assert fmt_dbl["matchFormat"] == "doubles" and len(fmt_dbl["roster"]) == 4
+        dbl_rallies = [
+            {"id": 1, "gameNum": 1, "scoreBefore": "0-0", "strokes": 4},
+            {"id": 2, "gameNum": 1, "scoreBefore": "1-0", "strokes": 3},
+            {"id": 3, "gameNum": 1, "scoreBefore": "1-1", "strokes": 5},
+            {"id": 4, "gameNum": 1, "scoreBefore": "2-2", "strokes": 4},
+            {"id": 5, "gameNum": 1, "scoreBefore": "10-10", "strokes": 6},
+            {"id": 6, "gameNum": 1, "scoreBefore": "11-10", "strokes": 3},
+        ]
+        rot_dbl = resolve_match_servers(dbl_rallies, match_format="doubles", first_server_by_game_override={1: "A"})
+        assert [r["serverPlayerSlot"] for r in dbl_rallies] == ["A1", "A1", "B1", "A2", "A2", "B2"], f"Doubles rotation mismatch: {[r['serverPlayerSlot'] for r in dbl_rallies]}"
+        assert rot_dbl["ruleLockedCount"] == 6
+        log("v5.0 Doubles 4-Player Format & ITTF Singles/Doubles Serve-Rotation State Machine verified.")
+
+        # 2C. Verify v5.0 All-Web Multi-Tier Match Radar Presets (Taiwan Elementary/Youth/Club/Doubles/Team/WTT)
+        assert len(MATCH_SEARCH_PRESETS) >= 6
+        assert any("國小" in p["label"] for p in MATCH_SEARCH_PRESETS)
+        assert any("團體" in p["label"] for p in MATCH_SEARCH_PRESETS)
+        assert any("雙打" in p["label"] for p in MATCH_SEARCH_PRESETS)
+        cat_tw, fmt_tw, tags_tw = _classify_match_tags_and_format("114年自由盃國小組桌球錦標賽 男雙團體決賽")
+        assert cat_tw == "MD" and fmt_tw == "doubles" and any("國小" in t for t in tags_tw) and any("團體" in t for t in tags_tw)
+        log("v5.0 All-Web Multi-Tier Match Radar Presets (Taiwan Elementary/Doubles/Team) verified.")
+
+        # 2D. Verify v5.0 AI-Trains-AI Training Factory (Add -> Approve -> Export YOLO + Free Colab GPU Notebook ZIP)
+        with tempfile.TemporaryDirectory(prefix="spinlab_train_test_") as t_ds:
+            rec_pos = add_training_sample_from_frame(
+                t_ds, wood_floor, category="main_table_play", status="pending",
+                source_project_id="st", source_title="SelfTest", timestamp_sec=1.5,
+                table_quad=[[0.25, 0.40], [0.75, 0.40], [0.80, 0.66], [0.20, 0.66]],
+                ball_point=[0.50, 0.46], ai_confidence=0.9,
+            )
+            rec_neg = add_training_sample_from_frame(
+                t_ds, portrait_face, category="closeup_player", status="approved",
+                source_project_id="st", source_title="SelfTest", timestamp_sec=3.0, ai_confidence=0.92,
+            )
+            update_training_sample(t_ds, rec_pos["id"], {"status": "approved"})
+            ds_sum = get_dataset_summary(t_ds)
+            assert ds_sum["approved"] == 2 and ds_sum["approvedTableQuads"] == 1 and ds_sum["approvedBallPoints"] == 1 and ds_sum["approvedNegativeFrames"] == 1
+            zbytes = build_training_dataset_zip(t_ds, include_pending=False)
+            with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+                znames = set(zf.namelist())
+                assert "SpinLab_Pro_Train_ONNX_Colab.ipynb" in znames
+                assert "table_pose/data.yaml" in znames
+                assert "ball_det/data.yaml" in znames
+                assert "ball_det/ball_coords.csv" in znames
+                nb_json = json.loads(zf.read("SpinLab_Pro_Train_ONNX_Colab.ipynb").decode("utf-8"))
+                assert len(nb_json.get("cells") or []) >= 4
+        log("v5.0 AI-Trains-AI Training Factory & Colab GPU Exporter ZIP verified.")
 
         # Verify Optional Ultra-Low-Token LLM Co-Pilot helpers (default OFF = 0 Token!)
         assert _extract_json_from_text('```json\n{"ok": true, "hand": "right"}\n```')["hand"] == "right"
@@ -509,15 +587,17 @@ def run_self_test(gui_test: bool = False) -> int:
 
         log(f"yt-dlp version: {yt_dlp.version.__version__}")
 
-        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts, Project Memory, /teach & /api/llm/config
+        # 8. Verify FastAPI + Uvicorn HTTP endpoints, offline vendor scripts, Project Memory, /teach, /api/llm/config & /api/training/*
         port = find_free_port(18765)
         server, _ = start_backend_thread(port)
         health = wait_for_server(port, timeout_sec=20.0)
         log(f"Health endpoint: {health}")
         assert health.get("status") == "ok"
-        assert health.get("version") == "4.1.0"
+        assert health.get("version") == "5.0.0"
         assert isinstance(health.get("hardware"), dict)
         assert isinstance(health.get("llmCopilot"), dict)
+        assert isinstance(health.get("customModels"), dict)
+        assert isinstance(health.get("trainingSummary"), dict)
         assert health.get("ffmpegAvailable") is True
         assert health.get("poseModelReady") is True
         assert health.get("handModelReady") is True
@@ -526,13 +606,20 @@ def run_self_test(gui_test: bool = False) -> int:
             tm = json.loads(r.read().decode("utf-8"))
             assert "playerHandedness" in tm and "tablePriors" in tm
 
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/training/summary", timeout=5.0) as r:
+            tsum = json.loads(r.read().decode("utf-8"))
+            assert "summary" in tsum and "customModels" in tsum
+
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/llm/config", timeout=5.0) as r:
             lcfg = json.loads(r.read().decode("utf-8"))
             assert lcfg.get("enabled") is False and "presets" in lcfg
 
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as r:
             html = r.read().decode("utf-8")
-            assert "SpinLab Pro 4.1" in html, "Frontend HTML missing expected v4.1 title!"
+            assert "SpinLab Pro 5.0" in html, "Frontend HTML missing expected v5.0 title!"
+            assert "tab-training" in html and "training-review-canvas" in html, "Frontend HTML missing AI Training Factory tab!"
+            assert "match-preset-chips" in html, "Frontend HTML missing All-Web Match Radar presets!"
+            assert "btn-teach-first-server" in html and "btn-teach-match-format" in html
             assert "btn-open-llm-modal" in html and "llm-modal" in html
             assert "btn-llm-calibrate-opening" in html and "btn-llm-review-rally" in html and "btn-llm-generate-dossier" in html
             assert "live-telemetry-panel" in html, "Frontend HTML missing right-side live telemetry panel!"
@@ -548,12 +635,13 @@ def run_self_test(gui_test: bool = False) -> int:
                 assert r.status == 200 and len(r.read()) > 50_000, f"Vendor asset {vfile} failed!"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/wtt/catalog", timeout=5.0) as r:
             cat = json.loads(r.read().decode("utf-8"))
-            assert cat.get("count", 0) >= 15, f"Expected >=15 curated WTT matches, got {cat.get('count')}"
+            assert cat.get("count", 0) >= 15, f"Expected >=15 curated matches, got {cat.get('count')}"
+            assert len(cat.get("presets") or []) >= 6, "Expected >=6 multi-tier match radar presets!"
 
-        # 8B. Round-trip test for /api/projects import -> /teach correction -> lookup -> export -> delete
+        # 8B. Round-trip test for /api/projects import -> /teach (handedness, swap, first_server, match_format) -> lookup -> export -> delete
         import_payload = json.dumps({
             "schema": "spinlab-pro-project",
-            "schemaVersion": "4.1",
+            "schemaVersion": "5.0",
             "project": {
                 "title": "SelfTest WTT Match",
                 "youtubeId": "ZZ99SelfTst",
@@ -589,7 +677,7 @@ def run_self_test(gui_test: bool = False) -> int:
             imp_resp = json.loads(r.read().decode("utf-8"))
             assert imp_resp.get("ok") is True and imp_resp["project"]["projectId"] == "yt_ZZ99SelfTst"
 
-        # Teach API test: flip player B handedness & swap game 1 sides (generic name won't pollute user memory)
+        # Teach API test: flip player B handedness, swap sides, switch doubles, set first server
         teach_hand_req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst/teach",
             data=json.dumps({"action": "set_handedness", "player": "B", "hand": "right"}).encode("utf-8"),
@@ -610,6 +698,26 @@ def run_self_test(gui_test: bool = False) -> int:
             tr2 = json.loads(r.read().decode("utf-8"))
             assert tr2.get("ok") is True and tr2["result"]["poseTracking"]["identityTracking"]["slotToPlayer"]["1"]["slot0"] == "B"
 
+        teach_dbl_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst/teach",
+            data=json.dumps({"action": "set_match_format", "matchFormat": "doubles"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(teach_dbl_req, timeout=5.0) as r:
+            tr3 = json.loads(r.read().decode("utf-8"))
+            assert tr3.get("ok") is True and tr3["result"]["matchFormat"] == "doubles"
+
+        teach_srv_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst/teach",
+            data=json.dumps({"action": "set_first_server", "gameNum": 1, "firstServer": "B"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(teach_srv_req, timeout=5.0) as r:
+            tr4 = json.loads(r.read().decode("utf-8"))
+            assert tr4.get("ok") is True and tr4["result"]["serveRotation"]["firstServerByGame"]["1"] == "B"
+
         with urllib.request.urlopen(
             f"http://127.0.0.1:{port}/api/projects/lookup?url=https://youtu.be/ZZ99SelfTst?t=12",
             timeout=5.0,
@@ -622,7 +730,7 @@ def run_self_test(gui_test: bool = False) -> int:
         req_del = urllib.request.Request(f"http://127.0.0.1:{port}/api/projects/yt_ZZ99SelfTst", method="DELETE")
         with urllib.request.urlopen(req_del, timeout=5.0) as r:
             assert json.loads(r.read().decode("utf-8")).get("ok") is True
-        log(f"Frontend, Offline Vendor JS, WTT Catalog ({cat['count']} matches), Project Memory, /teach & /api/llm/config verified.")
+        log(f"Frontend, Offline Vendor JS, Match Radar ({cat['count']} matches + {len(cat['presets'])} presets), Project Memory, /teach (v5.0) & /api/training/* verified.")
 
         # 9. Verify Windows WebView2 DLLs, EdgeChromium detection, & optional live GUI render check
         if sys.platform == "win32":
@@ -660,7 +768,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 UI_READY_INFO.clear()
                 webview.settings["ALLOW_DOWNLOADS"] = True
                 test_win = webview.create_window(
-                    title="SpinLab Pro 4.1 GUI Render Smoke Test",
+                    title="SpinLab Pro 5.0 GUI Render Smoke Test",
                     url=f"http://127.0.0.1:{port}/",
                     width=1280,
                     height=800,
@@ -685,7 +793,7 @@ def run_self_test(gui_test: bool = False) -> int:
                 log("LIVE WINDOWS WEBVIEW2 GUI RENDER VERIFIED 100% (NO BLACK SCREEN)!")
 
         server.should_exit = True
-        log("=== ALL SPINLAB PRO 4.1.0 SELF-TESTS PASSED! ===")
+        log("=== ALL SPINLAB PRO 5.0.0 SELF-TESTS PASSED! ===")
         if sys.platform == "win32" and gui_test:
             # Flush streams and exit cleanly before pythonnet/WinForms CLR finalizer teardown race (0xE0434352)
             try:
@@ -703,7 +811,7 @@ def run_self_test(gui_test: bool = False) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="SpinLab Pro 4.1 Desktop Application")
+    parser = argparse.ArgumentParser(description="SpinLab Pro 5.0 Desktop Application")
     parser.add_argument("--self-test", action="store_true", help="Run automated frozen-EXE smoke tests and exit")
     parser.add_argument("--gui-test", action="store_true", help="Include live Windows WebView2 GUI render verification in --self-test")
     parser.add_argument("--browser", action="store_true", help="Launch directly in Edge/Chrome standalone app window instead of WebView2")
@@ -714,7 +822,7 @@ def main() -> int:
     if args.self_test:
         return run_self_test(gui_test=args.gui_test)
 
-    _log_startup("=== SpinLab Pro 4.1.0 Desktop Startup ===")
+    _log_startup("=== SpinLab Pro 5.0.0 Desktop Startup ===")
     if args.disable_gpu:
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--disable-gpu --disable-gpu-compositing"
 
@@ -753,7 +861,7 @@ def main() -> int:
             used_webview = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(
-                title="SpinLab Pro 4.1 — 動態四點球桌・每局並行・9 技戰況・選配超省 Token 大模型複核",
+                title="SpinLab Pro 5.0 — 特寫防假球閘門・雙打4人與ITTF發球輪轉・AI訓練AI工廠・全網賽事雷達",
                 url=url,
                 width=1480,
                 height=940,
